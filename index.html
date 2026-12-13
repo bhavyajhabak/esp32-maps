@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Maps</title>
+<style>
+  body { margin: 0; padding: 16px; background: #101418; color: #e8eef2; font: 16px system-ui, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  canvas { width: 100%; aspect-ratio: 2 / 1; image-rendering: pixelated; background: #000; border: 1px solid #3a4650; border-radius: 6px; }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  button, input { font: inherit; padding: 12px; border-radius: 8px; border: 1px solid #3a4650; background: #1b232b; color: inherit; min-width: 0; }
+  button { flex: 1; }
+  button.on { background: #1f6f54; }
+  input[type=text] { flex: 2; }
+  input[type=range] { flex: 1; }
+  p { margin: 8px 0; color: #a9b7c2; font-size: 14px; }
+  a { color: #7cc4ff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ESP32 Maps</h1>
+  <canvas id="screen" width="128" height="64"></canvas>
+  <p id="road">&nbsp;</p>
+  <div class="row"><button id="connect">Connect ESP32</button><button id="gps">Start GPS</button></div>
+  <div class="row"><button id="zoomOut">Zoom out</button><button id="zoomIn">Zoom in</button></div>
+  <div class="row"><button id="rotate">Heading up</button><button id="invert">Invert</button></div>
+  <div class="row"><label for="bright">Brightness</label><input id="bright" type="range" min="0" max="255" value="200"></div>
+  <div class="row"><input id="place" type="text" placeholder="Test: latitude, longitude"><button id="usePlace">Show</button></div>
+  <p id="bleState">Bluetooth: not connected</p>
+  <p id="gpsState">GPS: off</p>
+  <p id="mapState">Map: waiting for a location</p>
+  <p>Keep this page open with the screen on. Map: <a href="https://openfreemap.org">OpenFreeMap</a> © OpenMapTiles, data © OpenStreetMap contributors.</p>
+</main>
+<script>
+// Must match the firmware.
+const SERVICE = '7b1e0001-5c1a-4d2e-9f3a-6a2b1c0d9e10';
+const DATA = '7b1e0002-5c1a-4d2e-9f3a-6a2b1c0d9e10';
+const W = 128, H = 64, Z = 14, CHUNK = 160;
+const SCALES = [1, 2, 4, 8, 16];            // metres per pixel
+const $ = id => document.getElementById(id);
+const canvas = $('screen');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+let fix = null;                             // {lat, lon, heading, speed}
+let scaleIndex = 2,headingUp = false, inverted = false;
+let frame = null, roadName = '';
+
+// ---------- Vector tiles ----------
+
+const tiles = new Map();                    // "x/y" -> {layers} | {loading} | {failedAt}
+let tileTemplate = null;
+
+async function getTemplate() {
+  if (!tileTemplate) {
+    const r = await fetch('https://tiles.openfreemap.org/planet');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    tileTemplate = (await r.json()).tiles[0];
+  }
+  return tileTemplate;
+}
+
+async function loadTile(x, y) {
+  const key = x + '/' + y;
+  tiles.set(key, { loading: true });
+  try {
+    const url = (await getTemplate()).replace('{z}', Z).replace('{x}', x).replace('{y}', y);
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    tiles.set(key, { layers: decodeTile(new Uint8Array(await r.arrayBuffer())) });
+    while (tiles.size > 48) tiles.delete(tiles.keys().next().value);
+    $('mapState').textContent = 'Map: loaded';
+    update();
+  } catch (e) {
+    tiles.set(key, { failedAt: Date.now() });
+    $('mapState').textContent = 'Map: download failed (' + e.message + '), will retry';
+  }
+}
+
+// Minimal protobuf reader for the Mapbox Vector Tile format.
+function reader(buf) {
+  let pos = 0;
+  const varint = () => {
+    let value = 0, factor = 1, byte;
+    do { byte = buf[pos++]; value += (byte & 127) * factor; factor *= 128; } while (byte & 128);
+    return value;
+  };
+  return {
+    varint,
+    bytes() { const n = varint(); return buf.subarray(pos, pos += n); },
+    skip(wire) {
+      if (wire === 0) varint();
+      else if (wire === 1) pos += 8;
+      else if (wire === 2) { const n = varint(); pos += n; }
+      else if (wire === 5) pos += 4;
+    },
+    fields(handler) {
+      while (pos < buf.length) {
+        const tag = varint();
+        if (!handler(Math.floor(tag / 8), tag & 7)) this.skip(tag & 7);
+      }
+    }
+  };
+}
+
+const text = new TextDecoder();
+const zigzag = n => (n % 2) ? -(n + 1) / 2 : n / 2;
+
+function packed(buf) {
+  const r = reader(buf), out = [];
+  let end = 0;
+  while (end < buf.length) {
+    const start = out.length;
+    out.push(r.varint());
+    for (let v = out[start]; v >= 128; v = Math.floor(v / 128)) end++;
+    end++;
+  }
+  return out;
+}
+
+function geometry(commands) {
+  const parts = [];
+  let x = 0, y = 0, part = null, i = 0;
+  while (i < commands.length) {
+    const id = commands[i] & 7;
+    let count = commands[i] >> 3;
+    i++;
+    if (id === 7) { if (part) part.push(part[0]); continue; }
+    while (count--) {
+      x += zigzag(commands[i++]);
+      y += zigzag(commands[i++]);
+      if (id === 1) parts.push(part = []);
+      part.push([x, y]);
+    }
+  }
+  return parts;
+}
+
+function decodeValue(buf) {
+  const r = reader(buf);
+  let value = null;
+  r.fields((field) => {
+    if (field !== 1) return false;
+    value = text.decode(r.bytes());
+    return true;
+  });
+  return value;
+}
+
+function decodeTile(buf) {
+  const wanted = ['transportation', 'transportation_name', 'water', 'waterway'];
+  const layers = {};
+  const tile = reader(buf);
+  tile.fields((field) => {
+    if (field !== 3) return false;
+    const r = reader(tile.bytes());
+    const keys = [], values = [], raw = [];
+    let name = '', extent = 4096;
+    r.fields((f) => {
+      if (f === 1) name = text.decode(r.bytes());
+      else if (f === 2) raw.push(r.bytes());
+      else if (f === 3) keys.push(text.decode(r.bytes()));
+      else if (f === 4) values.push(decodeValue(r.bytes()));
+      else if (f === 5) extent = r.varint();
+      else return false;
+      return true;
+    });
+    if (!wanted.includes(name)) return true;
+    layers[name] = {
+      extent,
+      features: raw.map(b => {
+        const fr = reader(b), props = {};
+        let tags = [], type = 0, commands = [];
+        fr.fields((f) => {
+          if (f === 2) tags = packed(fr.bytes());
+          else if (f === 3) type = fr.varint();
+          else if (f === 4) commands = packed(fr.bytes());
+          else return false;
+          return true;
+        });
+        for (let i = 0; i < tags.length; i += 2) props[keys[tags[i]]] = values[tags[i + 1]];
+        return { type, props, parts: geometry(commands) };
+      })
+    };
+    return true;
+  });
+  return layers;
+}
+
+// ---------- Drawing ----------
+
+const worldX = lon => (lon + 180) / 360 * 2 ** Z;
+const worldY = lat => {
+  const s = Math.sin(lat * Math.PI / 180);
+  return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 2 ** Z;
+};
+const tileMetres = lat => 40075016.686 * Math.cos(lat * Math.PI / 180) / 2 ** Z;
+
+// Line width in pixels for a road class at the current zoom; 0 hides it.
+function roadWidth(cls, mpp) {
+  if (cls === 'motorway' || cls === 'trunk' || cls === 'primary') return 3;
+  if (cls === 'secondary' || cls === 'tertiary') return 2;
+  if (cls === 'rail') return mpp <= 8 ? 1 : 0;
+  if (cls === 'minor') return mpp <= 8 ? 1.2 : 0;
+  if (cls === 'service' || cls === 'track') return mpp <= 2 ? 1 : 0;
+  if (cls === 'path') return mpp <= 1 ? 1 : 0;
+  return 0;
+}
+
+const dots = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 4;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, 1, 1);
+  g.fillRect(2, 2, 1, 1);
+  return ctx.createPattern(c, 'repeat');
+})();
+
+function visibleTiles(mpp) {
+  const cx = worldX(fix.lon), cy = worldY(fix.lat);
+  const radius = Math.hypot(W / 2, H) * mpp / tileMetres(fix.lat);
+  const list = [];
+  for (let x = Math.floor(cx - radius); x <= Math.floor(cx + radius); x++) {
+    for (let y = Math.floor(cy - radius); y <= Math.floor(cy + radius); y++) {
+      const t = tiles.get(x + '/' + y);
+      if (!t || (t.failedAt && Date.now() - t.failedAt > 10000)) loadTile(x, y);
+      else if (t.layers) list.push({ layers: t.layers, dx: x - cx, dy: y - cy });
+    }
+  }
+  return list;
+}
+
+function render() {
+  const mpp = SCALES[scaleIndex];
+  const rotate = headingUp && fix.heading != null;
+  const angle = rotate ? -fix.heading * Math.PI / 180 : 0;
+  const cx = W / 2, cy = rotate ? 44 : H / 2;
+  const list = visibleTiles(mpp);
+  const size = tileMetres(fix.lat) / mpp;   // one tile in screen pixels
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const toScreen = (tile, extent, p) => {
+    const x = (tile.dx + p[0] / extent) * size, y = (tile.dy + p[1] / extent) * size;
+    return [cx + x * cos - y * sin, cy + x * sin + y * cos];
+  };
+  const trace = (tile, extent, part) => {
+    part.forEach((p, i) => {
+      const [x, y] = toScreen(tile, extent, p);
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+  };
+
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  ctx.lineCap = ctx.lineJoin = 'round';
+
+  for (const tile of list) {
+    const water = tile.layers.water;
+    if (water) for (const f of water.features) {
+      if (f.type !== 3) continue;
+      ctx.beginPath();
+      f.parts.forEach(part => trace(tile, water.extent, part));
+      ctx.fillStyle = dots;
+      ctx.fill('evenodd');
+    }
+    const rivers = tile.layers.waterway;
+    if (rivers) for (const f of rivers.features) {
+      ctx.beginPath();
+      f.parts.forEach(part => trace(tile, rivers.extent, part));
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([1, 2]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  // First a black edge around every road so it stands out, then the road itself.
+  for (const casing of [true, false]) {
+    for (const tile of list) {
+      const roads = tile.layers.transportation;
+      if (!roads) continue;
+      for (const f of roads.features) {
+        if (f.type !== 2) continue;
+        const cls = f.props.class;
+        const width = roadWidth(cls, mpp);
+        if (!width || (casing && (cls === 'rail' || cls === 'path'))) continue;
+        ctx.beginPath();
+        f.parts.forEach(part => trace(tile, roads.extent, part));
+        ctx.strokeStyle = casing ? '#000' : '#fff';
+        ctx.lineWidth = casing ? width + 2 : width;
+        ctx.setLineDash(!casing && cls === 'rail' ? [3, 2] : !casing && cls === 'path' ? [1, 2] : []);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.setLineDash([]);
+
+  drawMarker(cx, cy, rotate ? 0 : fix.heading);
+
+  // Scale bar, 20 pixels long, bottom left.
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 58, 24, 6);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(2, 61, 20, 1);
+  ctx.fillRect(2, 59, 1, 4);
+  ctx.fillRect(21, 59, 1, 4);
+
+  if (rotate) {                             // small pointer towards north
+    ctx.save();
+    ctx.translate(119, 9);
+    ctx.rotate(angle);
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.arc(0, 0, 8, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.moveTo(0, -7); ctx.lineTo(4, 4); ctx.lineTo(-4, 4); ctx.fill();
+    ctx.restore();
+  }
+
+  roadName = nearestRoad(list);
+  $('road').textContent = (roadName || '—') + '   ·   scale bar ' + 20 * mpp + ' m';
+  frame = packFrame();
+}
+
+function drawMarker(x, y, heading) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = '#000';
+  ctx.fillStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  if (heading == null) ctx.arc(0, 0, 4, 0, 7);
+  else {
+    ctx.rotate(heading * Math.PI / 180);
+    ctx.moveTo(0, -7); ctx.lineTo(5, 6); ctx.lineTo(0, 3); ctx.lineTo(-5, 6); ctx.closePath();
+  }
+  ctx.stroke();
+  ctx.fill();
+  ctx.restore();
+}
+
+function nearestRoad(list) {
+  const metres = tileMetres(fix.lat);
+  let best = 35, name = '';
+  for (const tile of list) {
+    const layer = tile.layers.transportation_name;
+    if (!layer) continue;
+    for (const f of layer.features) {
+      const label = f.props['name:latin'] || f.props.name || f.props.ref;
+      if (!label || f.type !== 2) continue;
+      for (const part of f.parts) {
+        for (let i = 1; i < part.length; i++) {
+          const ax = (tile.dx + part[i - 1][0] / layer.extent) * metres;
+          const ay = (tile.dy + part[i - 1][1] / layer.extent) * metres;
+          const bx = (tile.dx + part[i][0] / layer.extent) * metres - ax;
+          const by = (tile.dy + part[i][1] / layer.extent) * metres - ay;
+          const t = Math.max(0, Math.min(1, -(ax * bx + ay * by) / (bx * bx + by * by || 1)));
+          const d = Math.hypot(ax + bx * t, ay + by * t);
+          if (d < best) { best = d; name = label; }
+        }
+      }
+    }
+  }
+  // The display font only has basic Latin characters.
+  return name.normalize('NFD').replace(/[^\x20-\x7e]/g, '').trim().slice(0, 20);
+}
+
+// Turn the canvas into 1 bit per pixel (XBM order) and redraw the preview that way.
+function packFrame() {
+  const image = ctx.getImageData(0, 0, W, H);
+  const d = image.data;
+  const out = new Uint8Array(W * H / 8);
+  for (let i = 0; i < W * H; i++) {
+    let lit = d[i * 4] > 100;
+    if (inverted) lit = !lit;
+    if (lit) out[i >> 3] |= 1 << (i & 7);
+    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = lit ? 255 : 0;
+    d[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  return out;
+}
+
+function update() {
+  if (!fix) return;
+  render();
+  send();
+}
+
+// ---------- Bluetooth ----------
+
+let device = null, channel = null;
+let sending = false, sendAgain = false, frameId = 0, lastSent = '', contrast = null;
+
+async function write(bytes) {
+  if (channel.writeValueWithResponse) await channel.writeValueWithResponse(bytes);
+  else await channel.writeValue(bytes);
+}
+
+function statusPacket() {
+  const name = new TextEncoder().encode(roadName);
+  const bytes = new Uint8Array(10 + name.length);
+  const view = new DataView(bytes.buffer);
+  bytes[0] = 2;
+  view.setInt32(1, Math.round(fix.lat * 1e7), true);
+  view.setInt32(5, Math.round(fix.lon * 1e7), true);
+  bytes[9] = Math.min(255, Math.round((fix.speed || 0) * 3.6));
+  bytes.set(name, 10);
+  return bytes;
+}
+
+// Only one Bluetooth write can run at a time, so later requests are merged.
+async function send() {
+  if (!channel) return;
+  if (sending) { sendAgain = true; return; }
+  sending = true;
+  try {
+    do {
+      sendAgain = false;
+      if (contrast != null) {
+        const value = contrast;
+        contrast = null;
+        await write(Uint8Array.of(3, value));
+      }
+      if (fix) await write(statusPacket());
+      const key = frame ? frame.join() : '';
+      if (key && key !== lastSent) {
+        const data = frame;
+        frameId = (frameId + 1) & 255;
+        for (let at = 0; at < data.length; at += CHUNK) {
+          const part = data.subarray(at, at + CHUNK);
+          const packet = new Uint8Array(4 + part.length);
+          packet.set([1, frameId, at & 255, at >> 8]);
+          packet.set(part, 4);
+          await write(packet);
+        }
+        lastSent = key;
+      }
+    } while (sendAgain && channel);
+  } catch (e) {
+    $('bleState').textContent = 'Bluetooth: send failed (' + e.message + ')';
+  }
+  sending = false;
+}
+
+async function openChannel() {
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE);
+  channel = await service.getCharacteristic(DATA);
+  lastSent = '';
+  $('bleState').textContent = 'Bluetooth: connected to ' + (device.name || 'ESP32');
+  $('connect').classList.add('on');
+  send();
+}
+
+async function reconnect() {
+  channel = null;
+  $('connect').classList.remove('on');
+  for (let attempt = 1; attempt <= 20; attempt++) {
+    $('bleState').textContent = 'Bluetooth: lost, reconnecting (' + attempt + ')';
+    await new Promise(done => setTimeout(done, 2000));
+    try { await openChannel(); return; } catch (e) { /* try again */ }
+  }
+  $('bleState').textContent = 'Bluetooth: disconnected. Tap Connect ESP32.';
+}
+
+$('connect').onclick = async () => {
+  keepAwake();
+  if (!navigator.bluetooth) {
+    $('bleState').textContent = 'Bluetooth: this browser has no Web Bluetooth. Use Bluefy on iPhone.';
+    return;
+  }
+  try {
+    const picked = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+    if (device) device.removeEventListener('gattserverdisconnected', reconnect);
+    device = picked;
+    device.addEventListener('gattserverdisconnected', reconnect);
+    await openChannel();
+  } catch (e) {
+    $('bleState').textContent = 'Bluetooth: ' + e.message;
+  }
+};
+
+// ---------- GPS ----------
+
+let watchId = null, previous = null;
+
+function metresBetween(a, b) {
+  const north = (b.lat - a.lat) * 111320;
+  const east = (b.lon - a.lon) * 111320 * Math.cos(a.lat * Math.PI / 180);
+  return { distance: Math.hypot(north, east), bearing: (Math.atan2(east, north) * 180 / Math.PI + 360) % 360 };
+}
+
+function onPosition({ coords }) {
+  const next = { lat: coords.latitude, lon: coords.longitude, speed: coords.speed || 0, heading: fix ? fix.heading : null };
+  // Direction is only meaningful while moving.
+  if (coords.heading != null && !Number.isNaN(coords.heading) && next.speed > 0.7) next.heading = coords.heading;
+  if (!previous) previous = next;
+  const step = metresBetween(previous, next);
+  if (step.distance > Math.max(8, coords.accuracy / 2)) {
+    if (coords.heading == null) next.heading = step.bearing;
+    previous = next;
+  }
+  fix = next;
+  $('gpsState').textContent = 'GPS: ' + fix.lat.toFixed(5) + ', ' + fix.lon.toFixed(5) + ' (±' + Math.round(coords.accuracy) + ' m)';
+  update();
+}
+
+function stopGps() {
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  $('gps').classList.remove('on');
+}
+
+$('gps').onclick = () => {
+  keepAwake();
+  if (watchId != null) { stopGps(); $('gpsState').textContent = 'GPS: off'; return; }
+  $('gpsState').textContent = 'GPS: waiting for a fix';
+  watchId = navigator.geolocation.watchPosition(onPosition,
+    e => { $('gpsState').textContent = 'GPS: ' + e.message; },
+    { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+  $('gps').classList.add('on');
+};
+
+// While the phone is still, keep telling the ESP32 the position is current.
+setInterval(() => { if (watchId != null && fix) update(); }, 3000);
+
+$('usePlace').onclick = () => {
+  const parts = $('place').value.split(',').map(s => parseFloat(s));
+  if (parts.length !== 2 || !(Math.abs(parts[0]) < 85) || !(Math.abs(parts[1]) <= 180)) {
+    $('mapState').textContent = 'Map: type it like 51.5007, -0.1246';
+    return;
+  }
+  stopGps();
+  fix = { lat: parts[0], lon: parts[1], speed: 0, heading: null };
+  previous = null;
+  $('gpsState').textContent = 'GPS: off, showing the typed location';
+  update();
+};
+
+// ---------- Controls ----------
+
+function zoom(step) {
+  scaleIndex = Math.max(0, Math.min(SCALES.length - 1, scaleIndex + step));
+  update();
+}
+$('zoomIn').onclick = () => zoom(-1);
+$('zoomOut').onclick = () => zoom(1);
+$('rotate').onclick = () => { headingUp = !headingUp; $('rotate').classList.toggle('on', headingUp); update(); };
+$('invert').onclick = () => { inverted = !inverted; $('invert').classList.toggle('on', inverted); update(); };
+$('bright').onchange = () => { contrast = Number($('bright').value); send(); };
+
+// iOS stops GPS and Bluetooth when the screen locks, so hold it on.
+async function keepAwake() {
+  try { await navigator.wakeLock?.request('screen'); } catch (e) { /* not supported */ }
+  try { await navigator.bluetooth?.setScreenDimEnabled?.(true); } catch (e) { /* Bluefy only */ }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (watchId != null || channel)) keepAwake(); });
+</script>
+</body>
+</html>
