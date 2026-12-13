@@ -4,11 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ESP32 Maps</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <style>
+  #map { height: 75vh; min-height: 480px; margin-top: 10px; border-radius: 8px; overflow: hidden; background: #1b232b; }
+  #results button { display: block; width: 100%; margin-top: 6px; text-align: left; font-size: 14px; }
+  select { font: inherit; padding: 12px; border-radius: 8px; border: 1px solid #3a4650; background: #1b232b; color: inherit; }
+  #go:disabled { opacity: 0.4; }
   body { margin: 0; padding: 16px; background: #101418; color: #e8eef2; font: 16px system-ui, sans-serif; }
   main { max-width: 520px; margin: 0 auto; }
   h1 { font-size: 20px; margin: 0 0 12px; }
-  canvas { width: 100%; aspect-ratio: 2 / 1; image-rendering: pixelated; background: #000; border: 1px solid #3a4650; border-radius: 6px; }
+  canvas { display: block; margin: 0 auto; width: 200px; aspect-ratio: 1 / 2; image-rendering: pixelated; background: #000; border: 1px solid #3a4650; border-radius: 6px; }
   .row { display: flex; gap: 8px; margin-top: 10px; }
   button, input { font: inherit; padding: 12px; border-radius: 8px; border: 1px solid #3a4650; background: #1b232b; color: inherit; min-width: 0; }
   button { flex: 1; }
@@ -22,23 +28,35 @@
 <body>
 <main>
   <h1>ESP32 Maps</h1>
-  <canvas id="screen" width="128" height="64"></canvas>
+  <canvas id="screen" width="64" height="128"></canvas>
   <p id="road">&nbsp;</p>
   <div class="row"><button id="connect">Connect ESP32</button><button id="gps">Start GPS</button></div>
+  <form id="searchForm" class="row">
+    <input id="query" type="text" placeholder="Search a place, e.g. Shaniwar Wada" enterkeyhint="search">
+    <button>Search</button>
+  </form>
+  <div id="results"></div>
+  <div id="map"></div>
+  <div class="row">
+    <select id="mode" aria-label="Travel by"><option value="car">Car / motorbike</option><option value="bike">Cycle</option><option value="foot">Walk</option></select>
+    <button id="go" disabled>Start directions</button>
+    <button id="clear">Clear</button>
+  </div>
+  <p id="navState">Search a place, or tap the map, to choose where to go.</p>
   <div class="row"><button id="zoomOut">Zoom out</button><button id="zoomIn">Zoom in</button></div>
-  <div class="row"><button id="rotate">Heading up</button><button id="invert">Invert</button></div>
+  <div class="row"><button id="rotate">Heading up</button><button id="invert">Invert</button><button id="flip">Turn screen over</button></div>
   <div class="row"><label for="bright">Brightness</label><input id="bright" type="range" min="0" max="255" value="200"></div>
   <div class="row"><input id="place" type="text" placeholder="Test: latitude, longitude"><button id="usePlace">Show</button></div>
   <p id="bleState">Bluetooth: not connected</p>
   <p id="gpsState">GPS: off</p>
   <p id="mapState">Map: waiting for a location</p>
-  <p>Keep this page open with the screen on. Map: <a href="https://openfreemap.org">OpenFreeMap</a> © OpenMapTiles, data © OpenStreetMap contributors.</p>
+  <p>Keep this page open with the screen on. Map: <a href="https://openfreemap.org">OpenFreeMap</a> © OpenMapTiles, data © OpenStreetMap contributors. Search: Nominatim. Routes: OSRM on routing.openstreetmap.de. Your search words, start and destination are sent to those services.</p>
 </main>
 <script>
 // Must match the firmware.
 const SERVICE = '7b1e0001-5c1a-4d2e-9f3a-6a2b1c0d9e10';
 const DATA = '7b1e0002-5c1a-4d2e-9f3a-6a2b1c0d9e10';
-const W = 128, H = 64, Z = 14, CHUNK = 160;
+const W = 64, H = 128, Z = 14, CHUNK = 160;
 const SCALES = [1, 2, 4, 8, 16];            // metres per pixel
 const $ = id => document.getElementById(id);
 const canvas = $('screen');
@@ -47,6 +65,8 @@ const ctx = canvas.getContext('2d', { willReadFrequently: true });
 let fix = null;                             // {lat, lon, heading, speed}
 let scaleIndex = 2,headingUp = false, inverted = false;
 let frame = null, roadName = '';
+// Portrait rotation for the display: 1, or 3 when it is mounted the other way up.
+let rotation = localStorage.getItem('rotation') === '3' ? 3 : 1, rotationSent = false;
 
 // ---------- Vector tiles ----------
 
@@ -237,7 +257,7 @@ function render() {
   const mpp = SCALES[scaleIndex];
   const rotate = headingUp && fix.heading != null;
   const angle = rotate ? -fix.heading * Math.PI / 180 : 0;
-  const cx = W / 2, cy = rotate ? 44 : H / 2;
+  const cx = W / 2, cy = rotate ? 88 : H / 2;
   const list = visibleTiles(mpp);
   const size = tileMetres(fix.lat) / mpp;   // one tile in screen pixels
   const cos = Math.cos(angle), sin = Math.sin(angle);
@@ -285,7 +305,8 @@ function render() {
       for (const f of roads.features) {
         if (f.type !== 2) continue;
         const cls = f.props.class;
-        const width = roadWidth(cls, mpp);
+        // While a route is shown, other roads are thin so the route stands out.
+        const width = route ? Math.min(1, roadWidth(cls, mpp)) : roadWidth(cls, mpp);
         if (!width || (casing && (cls === 'rail' || cls === 'path'))) continue;
         ctx.beginPath();
         f.parts.forEach(part => trace(tile, roads.extent, part));
@@ -298,19 +319,38 @@ function render() {
   }
   ctx.setLineDash([]);
 
+  if (route) {
+    const wx = worldX(fix.lon), wy = worldY(fix.lat);
+    const onScreen = p => {
+      const x = (p.wx - wx) * size, y = (p.wy - wy) * size;
+      return [cx + x * cos - y * sin, cy + x * sin + y * cos];
+    };
+    ctx.beginPath();
+    route.points.forEach((p, i) => { const [x, y] = onScreen(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    for (const [colour, width] of [['#000', 7], ['#fff', 3]]) {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
+    const [ex, ey] = onScreen(route.points[route.points.length - 1]);
+    ctx.beginPath(); ctx.arc(ex, ey, 4, 0, 7);
+    ctx.fillStyle = '#000'; ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  }
+
   drawMarker(cx, cy, rotate ? 0 : fix.heading);
 
   // Scale bar, 20 pixels long, bottom left.
   ctx.fillStyle = '#000';
-  ctx.fillRect(0, 58, 24, 6);
+  ctx.fillRect(0, H - 6, 24, 6);
   ctx.fillStyle = '#fff';
-  ctx.fillRect(2, 61, 20, 1);
-  ctx.fillRect(2, 59, 1, 4);
-  ctx.fillRect(21, 59, 1, 4);
+  ctx.fillRect(2, H - 3, 20, 1);
+  ctx.fillRect(2, H - 5, 1, 4);
+  ctx.fillRect(21, H - 5, 1, 4);
 
   if (rotate) {                             // small pointer towards north
     ctx.save();
-    ctx.translate(119, 9);
+    ctx.translate(W - 9, 28);
     ctx.rotate(angle);
     ctx.fillStyle = '#000';
     ctx.beginPath(); ctx.arc(0, 0, 8, 0, 7); ctx.fill();
@@ -319,7 +359,7 @@ function render() {
     ctx.restore();
   }
 
-  roadName = nearestRoad(list);
+  roadName = navText || nearestRoad(list);
   $('road').textContent = (roadName || '—') + '   ·   scale bar ' + 20 * mpp + ' m';
   frame = packFrame();
 }
@@ -385,6 +425,8 @@ function packFrame() {
 
 function update() {
   if (!fix) return;
+  followRoute();
+  showMeOnMap();
   render();
   send();
 }
@@ -419,6 +461,11 @@ async function send() {
   try {
     do {
       sendAgain = false;
+      if (!rotationSent) {
+        await write(Uint8Array.of(4, rotation));
+        rotationSent = true;
+        lastSent = '';                       // the display needs the picture again
+      }
       if (contrast != null) {
         const value = contrast;
         contrast = null;
@@ -450,6 +497,7 @@ async function openChannel() {
   const service = await server.getPrimaryService(SERVICE);
   channel = await service.getCharacteristic(DATA);
   lastSent = '';
+  rotationSent = false;
   $('bleState').textContent = 'Bluetooth: connected to ' + (device.name || 'ESP32');
   $('connect').classList.add('on');
   send();
@@ -504,6 +552,10 @@ function onPosition({ coords }) {
     previous = next;
   }
   fix = next;
+  fix.accuracy = coords.accuracy;
+  typedPlace = false;
+  if (destination && !route) planRoute();
+  else checkOffRoute();
   $('gpsState').textContent = 'GPS: ' + fix.lat.toFixed(5) + ', ' + fix.lon.toFixed(5) + ' (±' + Math.round(coords.accuracy) + ' m)';
   update();
 }
@@ -514,14 +566,19 @@ function stopGps() {
   $('gps').classList.remove('on');
 }
 
-$('gps').onclick = () => {
-  keepAwake();
-  if (watchId != null) { stopGps(); $('gpsState').textContent = 'GPS: off'; return; }
+function startGps() {
+  if (watchId != null) return;
   $('gpsState').textContent = 'GPS: waiting for a fix';
   watchId = navigator.geolocation.watchPosition(onPosition,
     e => { $('gpsState').textContent = 'GPS: ' + e.message; },
     { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
   $('gps').classList.add('on');
+}
+
+$('gps').onclick = () => {
+  keepAwake();
+  if (watchId != null) { stopGps(); $('gpsState').textContent = 'GPS: off'; return; }
+  startGps();
 };
 
 // While the phone is still, keep telling the ESP32 the position is current.
@@ -536,8 +593,241 @@ $('usePlace').onclick = () => {
   stopGps();
   fix = { lat: parts[0], lon: parts[1], speed: 0, heading: null };
   previous = null;
+  typedPlace = true;
   $('gpsState').textContent = 'GPS: off, showing the typed location';
   update();
+  if (destination) planRoute();
+};
+
+// ---------- Phone map ----------
+
+const PUNE = [73.8567, 18.5204];            // longitude, latitude
+let map = null, mapReady = false, meMarker = null, destMarker = null;
+
+function routeLine() {
+  return { type: 'Feature', geometry: { type: 'LineString', coordinates: route ? route.points.map(p => [p.lon, p.lat]) : [] } };
+}
+
+function showRouteOnMap() {
+  if (!mapReady) return;
+  map.getSource('route').setData(routeLine());
+  if (route && !navigating) {
+    const bounds = new maplibregl.LngLatBounds();
+    route.points.forEach(p => bounds.extend([p.lon, p.lat]));
+    map.fitBounds(bounds, { padding: 40 });
+  }
+}
+
+function showMeOnMap() {
+  if (!map) return;
+  if (!meMarker) {
+    meMarker = new maplibregl.Marker({ color: '#1f9d6b' }).setLngLat([fix.lon, fix.lat]).addTo(map);
+    map.jumpTo({ center: [fix.lon, fix.lat], zoom: 15 });
+  }
+  meMarker.setLngLat([fix.lon, fix.lat]);
+  if (navigating) map.easeTo({ center: [fix.lon, fix.lat] });
+}
+
+try {
+  map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty', center: PUNE, zoom: 11 });
+  map.addControl(new maplibregl.NavigationControl());
+  map.on('load', () => {
+    mapReady = true;
+    map.addSource('route', { type: 'geojson', data: routeLine() });
+    map.addLayer({ id: 'route', type: 'line', source: 'route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#1a73e8', 'line-width': 6 } });
+    showRouteOnMap();
+  });
+  map.on('click', e => chooseDestination({ lat: e.lngLat.lat, lon: e.lngLat.lng, name: 'Pin on map' }));
+} catch (e) {
+  map = null;
+  $('map').textContent = 'The phone map could not load. Search and the display still work.';
+}
+
+// ---------- Search ----------
+
+$('searchForm').onsubmit = async event => {
+  event.preventDefault();
+  const words = $('query').value.trim();
+  if (!words) return;
+  $('query').blur();
+  $('results').textContent = 'Searching…';
+  try {
+    // Results in Maharashtra are listed first; the rest of India is still searched.
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=in' +
+      '&viewbox=72.6,22.1,80.9,15.6&q=' + encodeURIComponent(words));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const places = await r.json();
+    $('results').textContent = places.length ? '' : 'Nothing found. Try adding the area or "Pune".';
+    for (const place of places) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = place.display_name;
+      button.onclick = () => {
+        $('results').textContent = '';
+        chooseDestination({ lat: Number(place.lat), lon: Number(place.lon), name: place.display_name.split(',')[0] });
+      };
+      $('results').append(button);
+    }
+  } catch (e) {
+    $('results').textContent = 'Search failed (' + e.message + '). Try again.';
+  }
+};
+
+// ---------- Directions ----------
+
+let destination = null, route = null, navigating = false, navText = '';
+let typedPlace = false, planning = false, offCount = 0, plannedAt = 0;
+
+const niceDistance = m => m >= 1000 ? (m / 1000).toFixed(1) + 'km' : Math.round(m / 10) * 10 + 'm';
+
+// Short instruction for the display, or '' when there is nothing to do.
+function turnText(maneuver) {
+  const { type, modifier, exit } = maneuver;
+  if (type === 'arrive') return 'Arrive';
+  if (type === 'depart' || type === 'new name' || type === 'notification') return '';
+  if (type === 'roundabout' || type === 'rotary') return 'Roundabout' + (exit ? ' ex' + exit : '');
+  if (modifier === 'uturn') return 'U-turn';
+  if (!modifier || modifier === 'straight') return '';
+  return modifier[0].toUpperCase() + modifier.slice(1);
+}
+
+function chooseDestination(place) {
+  keepAwake();
+  destination = place;
+  route = null;
+  navigating = false;
+  navText = '';
+  $('go').disabled = true;
+  $('go').textContent = 'Start directions';
+  if (map) {
+    destMarker?.remove();
+    destMarker = new maplibregl.Marker({ color: '#d93025' }).setLngLat([place.lon, place.lat]).addTo(map);
+    map.easeTo({ center: [place.lon, place.lat] });
+  }
+  showRouteOnMap();
+  if (fix) { update(); planRoute(); }
+  else {
+    $('navState').textContent = place.name + ': waiting for your location…';
+    startGps();
+  }
+}
+
+async function planRoute() {
+  if (!destination || !fix || planning) return;
+  planning = true;
+  plannedAt = Date.now();
+  const wanted = destination;
+  $('navState').textContent = 'Finding a route to ' + wanted.name + '…';
+  try {
+    const url = 'https://routing.openstreetmap.de/routed-' + $('mode').value + '/route/v1/driving/' +
+      fix.lon + ',' + fix.lat + ';' + wanted.lon + ',' + wanted.lat + '?overview=false&geometries=geojson&steps=true';
+    const r = await fetch(url);
+    const answer = await r.json();
+    if (answer.code !== 'Ok') throw new Error(answer.message || answer.code);
+    if (wanted === destination) {
+      const points = [], turns = [];
+      let length = 0;
+      for (const step of answer.routes[0].legs[0].steps) {
+        turns.push({ at: length, text: turnText(step.maneuver) });
+        for (const [lon, lat] of step.geometry.coordinates) {
+          const last = points[points.length - 1];
+          if (last) length += metresBetween(last, { lat, lon }).distance;
+          points.push({ lat, lon, wx: worldX(lon), wy: worldY(lat), at: length });
+        }
+      }
+      route = { points, turns, length, duration: answer.routes[0].duration };
+      offCount = 0;
+      $('go').disabled = false;
+      showRouteOnMap();
+      $('navState').textContent = wanted.name + ': ' + niceDistance(length) + ', about ' +
+        Math.max(1, Math.round(route.duration / 60)) + ' min';
+      planning = false;
+      update();
+    }
+  } catch (e) {
+    $('navState').textContent = 'No route (' + e.message + '). Tap the place again to retry.';
+  }
+  planning = false;
+  // The destination was changed while this route was loading.
+  if (destination && wanted !== destination) planRoute();
+}
+
+// Where on the route is the nearest point to us?
+function positionOnRoute() {
+  const north = 111320, east = 111320 * Math.cos(fix.lat * Math.PI / 180);
+  let best = { distance: Infinity, along: 0 };
+  for (let i = 1; i < route.points.length; i++) {
+    const a = route.points[i - 1], b = route.points[i];
+    const ax = (a.lon - fix.lon) * east, ay = (a.lat - fix.lat) * north;
+    const dx = (b.lon - a.lon) * east, dy = (b.lat - a.lat) * north;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+    const distance = Math.hypot(ax + dx * t, ay + dy * t);
+    if (distance < best.distance) best = { distance, along: a.at + (b.at - a.at) * t };
+  }
+  return best;
+}
+
+function followRoute() {
+  if (!navigating || !route) return;
+  const here = positionOnRoute();
+  const left = route.length - here.along;
+  if (left < 30 && here.distance < 60) {
+    navigating = false;
+    navText = 'Arrived';
+    $('go').textContent = 'Start directions';
+    $('navState').textContent = 'You have arrived at ' + destination.name + '.';
+    return;
+  }
+  const next = route.turns.find(t => t.text && t.at > here.along + 5);
+  navText = (next ? next.text + ' ' + niceDistance(next.at - here.along) : 'Go on ' + niceDistance(left)).slice(0, 20);
+  $('navState').textContent = niceDistance(left) + ' to ' + destination.name + ', about ' +
+    Math.max(1, Math.round(route.duration * left / route.length / 60)) + ' min';
+}
+
+// Find a new route after several GPS fixes well away from the old one.
+function checkOffRoute() {
+  if (!navigating || !route) return;
+  const off = positionOnRoute().distance > Math.max(50, fix.accuracy || 0);
+  offCount = off ? offCount + 1 : 0;
+  if (offCount >= 4 && Date.now() - plannedAt > 15000) planRoute();
+}
+
+$('go').onclick = () => {
+  keepAwake();
+  navigating = !navigating;
+  navText = '';
+  $('go').textContent = navigating ? 'Stop directions' : 'Start directions';
+  if (navigating) {
+    headingUp = true;
+    $('rotate').classList.add('on');
+    if (!typedPlace) startGps();
+  }
+  update();
+};
+
+$('clear').onclick = () => {
+  destination = route = null;
+  navigating = false;
+  navText = '';
+  destMarker?.remove();
+  $('go').disabled = true;
+  $('go').textContent = 'Start directions';
+  $('results').textContent = '';
+  $('navState').textContent = 'Search a place, or tap the map, to choose where to go.';
+  showRouteOnMap();
+  update();
+};
+
+$('mode').onchange = () => {
+  route = null;
+  navigating = false;
+  navText = '';
+  $('go').disabled = true;
+  $('go').textContent = 'Start directions';
+  showRouteOnMap();
+  planRoute();
 };
 
 // ---------- Controls ----------
@@ -550,6 +840,12 @@ $('zoomIn').onclick = () => zoom(-1);
 $('zoomOut').onclick = () => zoom(1);
 $('rotate').onclick = () => { headingUp = !headingUp; $('rotate').classList.toggle('on', headingUp); update(); };
 $('invert').onclick = () => { inverted = !inverted; $('invert').classList.toggle('on', inverted); update(); };
+$('flip').onclick = () => {
+  rotation = rotation === 1 ? 3 : 1;
+  localStorage.setItem('rotation', rotation);
+  rotationSent = false;
+  send();
+};
 $('bright').onchange = () => { contrast = Number($('bright').value); send(); };
 
 // iOS stops GPS and Bluetooth when the screen locks, so hold it on.
