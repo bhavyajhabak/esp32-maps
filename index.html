@@ -2,69 +2,156 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ESP32 Maps</title>
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <style>
-  #map { height: 75vh; min-height: 480px; margin-top: 10px; border-radius: 8px; overflow: hidden; background: #1b232b; }
-  #results button { display: block; width: 100%; margin-top: 6px; text-align: left; font-size: 14px; }
-  select { font: inherit; padding: 12px; border-radius: 8px; border: 1px solid #3a4650; background: #1b232b; color: inherit; }
-  #go:disabled { opacity: 0.4; }
-  .row[hidden] { display: none; }
-  canvas.landscape { width: 100%; }
+  :root { --bg: #0f1216; --card: #191e25; --line: #2a313b; --text: #eef2f6; --muted: #98a4b3; --accent: #2f7cf6; --good: #2fbf71; --tabs: 60px; --card-h: 150px; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 15px/1.4 -apple-system, system-ui, sans-serif; }
+  button, input, select { font: inherit; font-size: 16px; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; min-width: 0; }
+  button { font-weight: 600; cursor: pointer; }
+  button:active { filter: brightness(1.25); }
+  button:disabled { opacity: 0.4; }
+  button.on { border-color: var(--accent); background: #1d3a66; }
+  a { color: #7cb1ff; }
+
+  /* Map screen */
+  #map { position: fixed; top: 0; left: 0; right: 0; bottom: calc(var(--tabs) + env(safe-area-inset-bottom)); background: #1b232b; }
+  .maplibregl-ctrl-top-right { top: calc(env(safe-area-inset-top) + 124px); }
+  .maplibregl-ctrl-bottom-right, .maplibregl-ctrl-bottom-left { bottom: var(--card-h); }
   .me { width: 34px; height: 34px; }
   .me svg { width: 100%; height: 100%; display: block; }
-  body { margin: 0; padding: 16px; background: #101418; color: #e8eef2; font: 16px system-ui, sans-serif; }
-  main { max-width: 520px; margin: 0 auto; }
-  h1 { font-size: 20px; margin: 0 0 12px; }
-  canvas { display: block; margin: 0 auto; width: 200px; image-rendering: pixelated; background: #000; border: 1px solid #3a4650; border-radius: 6px; }
-  .row { display: flex; gap: 8px; margin-top: 10px; }
-  button, input { font: inherit; padding: 12px; border-radius: 8px; border: 1px solid #3a4650; background: #1b232b; color: inherit; min-width: 0; }
-  button { flex: 1; }
-  button.on { background: #1f6f54; }
-  input[type=text] { flex: 2; }
-  input[type=range] { flex: 1; }
-  p { margin: 8px 0; color: #a9b7c2; font-size: 14px; }
-  a { color: #7cc4ff; }
+  #top { position: fixed; z-index: 3; top: calc(env(safe-area-inset-top) + 10px); left: 10px; right: 10px; max-width: 520px; margin: 0 auto; }
+  #searchForm { display: flex; gap: 6px; padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 6px 20px #0006; }
+  #query { flex: 1; border: 0; outline: 0; padding: 10px; }
+  #searchForm button { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #chips { display: flex; gap: 8px; margin-top: 8px; }
+  #chips button { display: flex; align-items: center; gap: 8px; padding: 7px 13px; font-size: 14px; border-radius: 20px; box-shadow: 0 3px 10px #0005; }
+  #chips button::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #66707c; }
+  #chips button.on::before { background: var(--good); }
+  #chips #pasteGo { margin-left: auto; background: var(--accent); border-color: var(--accent); }
+  #chips #pasteGo::before { display: none; }
+  #results { max-height: 48vh; overflow-y: auto; margin-top: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 6px 20px #0006; }
+  #results:empty { display: none; }
+  #results button { display: block; width: 100%; text-align: left; font-size: 14px; font-weight: 500; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+  #results p { margin: 0; padding: 12px 14px; color: var(--muted); font-size: 13px; }
+  #locate { position: fixed; z-index: 2; right: 10px; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + var(--card-h) + 36px); width: 48px; height: 48px; padding: 0; border-radius: 50%; font-size: 22px; box-shadow: 0 4px 14px #0007; }
+  #trip { position: fixed; z-index: 2; left: 10px; right: 10px; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + 10px); max-width: 520px; margin: 0 auto; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 -4px 24px #0006; }
+  #navState { margin: 0 2px 10px; font-weight: 600; }
+  .row { display: flex; gap: 8px; }
+  #mode { flex: 1; }
+  #go { flex: 1.6; background: var(--accent); border-color: var(--accent); color: #fff; }
+  #saveRow { margin-bottom: 8px; }
+  #saveName { flex: 1; }
+  #toast { position: fixed; z-index: 6; left: 16px; right: 16px; top: 40%; max-width: 420px; margin: 0 auto; padding: 12px 16px; text-align: center; background: #000d; border-radius: 14px; pointer-events: none; }
+
+  /* Display and settings screens */
+  .page { position: fixed; z-index: 4; top: 0; left: 0; right: 0; bottom: calc(var(--tabs) + env(safe-area-inset-bottom)); overflow-y: auto; background: var(--bg); padding: calc(env(safe-area-inset-top) + 16px) 16px 24px; display: none; }
+  body[data-tab="display"] #displayPage, body[data-tab="settings"] #settingsPage { display: block; }
+  .page > * { max-width: 480px; margin-left: auto; margin-right: auto; }
+  h1 { font-size: 24px; margin-top: 0; margin-bottom: 14px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-top: 18px; margin-bottom: 8px; }
+  .group { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; min-height: 56px; border-bottom: 1px solid var(--line); }
+  .item:last-child { border-bottom: 0; }
+  .item select, .item button { background: var(--bg); padding: 8px 12px; }
+  .item input[type=range] { flex: 1; max-width: 200px; accent-color: var(--accent); }
+  .item input[type=text] { flex: 1; background: var(--bg); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+  .note { color: var(--muted); font-size: 13px; }
+  .group .note { margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+  #view { position: relative; width: 184px; padding: 0; }
+  #view:has(canvas.landscape) { width: 100%; }
+  #view canvas { display: block; width: 100%; image-rendering: pixelated; background: #000; border: 6px solid #05070a; border-radius: 14px; box-shadow: 0 8px 30px #0008; touch-action: none; cursor: grab; }
+  #overlay { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 2px 4px; background: #000; color: #fff; font: bold 13px/1.3 ui-monospace, Menlo, monospace; white-space: pre; pointer-events: none; }
+  #overlay:empty { display: none; }
+  #road { text-align: center; margin-top: 10px; margin-bottom: 10px; color: var(--muted); font-size: 13px; }
+
+  nav { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; display: flex; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+  nav button { flex: 1; height: var(--tabs); border: 0; border-radius: 0; background: none; color: var(--muted); }
+  body[data-tab="map"] nav [data-tab="map"], body[data-tab="display"] nav [data-tab="display"], body[data-tab="settings"] nav [data-tab="settings"] { color: var(--accent); box-shadow: inset 0 3px var(--accent); }
 </style>
 </head>
-<body>
-<main>
-  <h1>ESP32 Maps</h1>
-  <canvas id="screen" width="64" height="128"></canvas>
-  <p id="road">&nbsp;</p>
-  <div class="row"><button id="connect">Connect ESP32</button><button id="gps">Start GPS</button></div>
-  <form id="searchForm" class="row">
-    <input id="query" type="text" placeholder="Place, or paste a Google Maps location" enterkeyhint="search">
+<body data-tab="map">
+<div id="map"></div>
+
+<div id="top">
+  <form id="searchForm">
+    <input id="query" type="text" placeholder="Search or paste location" enterkeyhint="search" autocomplete="off">
     <button>Search</button>
   </form>
+  <div id="chips"><button id="connect">ESP32</button><button id="gps">GPS</button><button id="pasteGo" type="button">Paste &amp; go</button></div>
   <div id="results"></div>
-  <div class="row" id="saveRow" hidden><input id="saveName" type="text" placeholder="Name, e.g. My society"><button id="save" type="button">Save place</button></div>
-  <div id="map"></div>
-  <div class="row">
-    <select id="mode" aria-label="Travel by"><option value="car">Car / motorbike</option><option value="bike">Cycle</option><option value="foot">Walk</option></select>
-    <button id="go" disabled>Start directions</button>
-    <button id="clear">Clear</button>
-  </div>
-  <div class="row"><label for="navZoom">Direction zoom</label>
-    <select id="navZoom"><option value="0">Very close</option><option value="1">Close</option><option value="2">Medium</option><option value="3">Far</option></select></div>
+</div>
+
+<button id="locate" type="button" aria-label="Show my location">&#9678;</button>
+
+<section id="trip">
   <p id="navState">Search a place, or tap the map, to choose where to go.</p>
-  <div class="row"><button id="zoomOut">Zoom out</button><button id="zoomIn">Zoom in</button></div>
-  <div class="row"><button id="rotate">Heading up</button><button id="invert">Invert</button><button id="flip">Turn screen over</button></div>
-  <div class="row"><button id="orient">Switch to landscape</button></div>
-  <div class="row"><label for="bright">Brightness</label><input id="bright" type="range" min="0" max="255" value="200"></div>
-  <div class="row"><input id="place" type="text" placeholder="Test: latitude, longitude"><button id="usePlace">Show</button></div>
-  <p id="bleState">Bluetooth: not connected</p>
-  <p id="gpsState">GPS: off</p>
-  <p id="timing">Display update: not measured yet</p>
-  <p id="mapState">Map: waiting for a location</p>
-  <p>Keep this page open with the screen on. Map: <a href="https://openfreemap.org">OpenFreeMap</a> © OpenMapTiles, data © OpenStreetMap contributors. Search: Nominatim. Routes: OSRM on routing.openstreetmap.de. Your search words, start and destination are sent to those services.</p>
-</main>
-<script>
-// Must match the firmware.
+  <div class="row" id="saveRow" hidden><input id="saveName" type="text" placeholder="Name this place"><button id="save" type="button">Save</button></div>
+  <div class="row">
+    <select id="mode" aria-label="Travel by"><option value="car">Car / bike</option><option value="bike">Cycle</option><option value="foot">Walk</option></select>
+    <button id="go" disabled>Start directions</button>
+    <button id="clear" aria-label="Clear destination">&#10005;</button>
+  </div>
+</section>
+
+<div class="page" id="displayPage">
+  <h1>Display</h1>
+  <div id="view"><canvas id="screen" width="64" height="128"></canvas><div id="overlay"></div></div>
+  <p class="note" style="text-align:center">Drag to move &middot; pinch to zoom</p>
+  <p id="road">&nbsp;</p>
+  <div class="row" id="recenterRow" hidden><button id="recenter" style="flex:1">Recenter</button></div>
+  <div class="grid">
+    <button id="rotate">Heading up</button><button id="invert">Invert colours</button>
+    <button id="orient">Switch to landscape</button><button id="flip">Turn screen over</button>
+  </div>
+</div>
+
+<div class="page" id="settingsPage">
+  <h1>Settings</h1>
+  <h2>Directions</h2>
+  <div class="group">
+    <div class="item"><label for="navZoom">Direction zoom</label>
+      <select id="navZoom"><option value="0">Very close</option><option value="1">Close</option><option value="2">Medium</option><option value="3">Far</option></select></div>
+    <div class="item"><label for="lineWidth">Route line</label>
+      <select id="lineWidth"><option value="1">Thin</option><option value="3">Medium</option><option value="5">Thick</option><option value="7">Extra thick</option></select></div>
+  </div>
+  <h2>Driving</h2>
+  <div class="group">
+    <div class="item"><span id="tripText">Today: 0.0 km</span><button id="tripReset" type="button">Reset</button></div>
+  </div>
+  <h2>Screen</h2>
+  <div class="group">
+    <div class="item"><label for="bright">Brightness</label><input id="bright" type="range" min="0" max="255" value="200"></div>
+  </div>
+  <h2>Test without GPS</h2>
+  <div class="group">
+    <div class="item"><input id="place" type="text" placeholder="Latitude, longitude"><button id="usePlace">Show</button></div>
+  </div>
+  <h2>Status</h2>
+  <div class="group">
+    <p class="note" id="bleState">Bluetooth: not connected</p>
+    <p class="note" id="gpsState">GPS: off</p>
+    <p class="note" id="timing">Display update: not measured yet</p>
+    <p class="note" id="mapState">Map: waiting for a location</p>
+  </div>
+  <p class="note">Keep this page open with the screen on. Map: <a href="https://openfreemap.org">OpenFreeMap</a> &copy; OpenMapTiles, data &copy; OpenStreetMap contributors. Search: Nominatim and Photon. Routes: OSRM on routing.openstreetmap.de. Your search words, start and destination are sent to those services.</p>
+</div>
+
+<div id="toast" hidden></div>
+<nav>
+  <button type="button" data-tab="map">Map</button>
+  <button type="button" data-tab="display">Display</button>
+  <button type="button" data-tab="settings">Settings</button>
+</nav>
+<script>// Must match the firmware.
 const SERVICE = '7b1e0001-5c1a-4d2e-9f3a-6a2b1c0d9e10';
 const DATA = '7b1e0002-5c1a-4d2e-9f3a-6a2b1c0d9e10';
+const BUTTONS = '7b1e0003-5c1a-4d2e-9f3a-6a2b1c0d9e10';
 let W = 64, H = 128;                        // swapped in landscape
 const Z = 14, CHUNK = 172;
 const SCALES = [0.5, 1, 2, 4, 8, 16];            // metres per pixel
@@ -264,7 +351,91 @@ function visibleTiles(mpp) {
   return list;
 }
 
+// ---------- Moving the map with the ESP32 buttons ----------
+
+let pan = { east: 0, north: 0 };            // metres the view is moved away from you
+const panned = () => pan.east !== 0 || pan.north !== 0;
+
+// Move the view by a number of display pixels: right and down are positive.
+function moveView(sx, sy) {
+  // "Up" means up on the screen, which is your direction of travel in heading-up view.
+  const h = headingUp && fix.heading != null ? fix.heading * Math.PI / 180 : 0;
+  const mpp = SCALES[scaleIndex];
+  pan.east += (sx * Math.cos(h) - sy * Math.sin(h)) * mpp;
+  pan.north -= (sx * Math.sin(h) + sy * Math.cos(h)) * mpp;
+  $('recenterRow').hidden = !panned();
+  update();
+}
+
+function recenter() {
+  if (!fix) return;
+  pan = { east: 0, north: 0 };
+  $('recenterRow').hidden = true;
+  map?.easeTo({ center: [fix.lon, fix.lat] });
+  update();
+}
+$('recenter').onclick = recenter;
+
+// One finger drags the black map, two fingers pinch to zoom.
+const fingers = new Map();                  // pointer id -> last position
+let pinch = 0;                              // finger distance at the last zoom step
+let pinched = false;                        // no dragging until every finger is lifted
+
+const spread = () => {
+  const [a, b] = [...fingers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y);
+};
+
+canvas.addEventListener('pointerdown', e => {
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (fingers.size === 2) { pinch = spread(); pinched = true; }
+  try { canvas.setPointerCapture(e.pointerId); } catch (error) { /* touch still works */ }
+});
+
+canvas.addEventListener('pointermove', e => {
+  const last = fingers.get(e.pointerId);
+  if (!last || !fix) return;
+  const here = { x: e.clientX, y: e.clientY };
+  if (fingers.size === 1) {
+    if (pinched) return;
+    // The preview is shown bigger than the display, so scale the finger movement down.
+    const scale = W / canvas.clientWidth;
+    const dx = (here.x - last.x) * scale, dy = (here.y - last.y) * scale;
+    if (Math.hypot(dx, dy) < 1) return;
+    fingers.set(e.pointerId, here);
+    moveView(-dx, -dy);                     // the map follows the finger
+    return;
+  }
+  fingers.set(e.pointerId, here);
+  const now = spread();
+  if (now > pinch * 1.35) { pinch = now; zoom(-1); }        // fingers apart: closer
+  else if (now < pinch / 1.35) { pinch = now; zoom(1); }    // together: further
+});
+
+for (const type of ['pointerup', 'pointercancel'])
+  canvas.addEventListener(type, e => { fingers.delete(e.pointerId); if (!fingers.size) pinched = false; });
+// Stops iPhone zooming the whole page instead.
+canvas.addEventListener('gesturestart', e => e.preventDefault());
+
+// ESP32 buttons: 1 up, 2 down, 3 left, 4 right, 5 centre.
+function onButton(code) {
+  if (!fix) return;
+  if (code === 5) { recenter(); return; }
+  const [sx, sy] = [[0, -1], [0, 1], [-1, 0], [1, 0]][code - 1] || [0, 0];
+  moveView(sx * 20, sy * 20);
+  map?.panBy([sx * 80, sy * 80]);
+}
+
 function render() {
+  const me = fix;
+  if (panned()) fix = { ...me,
+    lat: me.lat + pan.north / 111320,
+    lon: me.lon + pan.east / (111320 * Math.cos(me.lat * Math.PI / 180)) };
+  try { drawMap(me); }
+  finally { fix = me; }
+}
+
+function drawMap(me) {
   const mpp = SCALES[scaleIndex];
   const rotate = headingUp && fix.heading != null;
   const angle = rotate ? -fix.heading * Math.PI / 180 : 0;
@@ -338,7 +509,7 @@ function render() {
     };
     ctx.beginPath();
     route.points.forEach((p, i) => { const [x, y] = onScreen(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-    for (const [colour, width] of [['#000', 7], ['#fff', 3]]) {
+    for (const [colour, width] of [['#000', lineWidth() + 4], ['#fff', lineWidth()]]) {
       ctx.strokeStyle = colour;
       ctx.lineWidth = width;
       ctx.stroke();
@@ -349,7 +520,8 @@ function render() {
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
   }
 
-  drawMarker(cx, cy, rotate ? 0 : fix.heading);
+  const mx = (worldX(me.lon) - worldX(fix.lon)) * size, my = (worldY(me.lat) - worldY(fix.lat)) * size;
+  drawMarker(cx + mx * cos - my * sin, cy + mx * sin + my * cos, rotate ? 0 : fix.heading);
 
   // Scale bar, 20 pixels long, bottom left.
   ctx.fillStyle = '#000';
@@ -361,7 +533,7 @@ function render() {
 
   if (rotate) {                             // small pointer towards north
     ctx.save();
-    ctx.translate(W - 9, W < H ? 28 : 9);
+    ctx.translate(W - 9, W < H ? (navigating ? 46 : 28) : 9);   // below the label
     ctx.rotate(angle);
     ctx.fillStyle = '#000';
     ctx.beginPath(); ctx.arc(0, 0, 8, 0, 7); ctx.fill();
@@ -370,8 +542,11 @@ function render() {
     ctx.restore();
   }
 
+  if (navigating && turnAhead && turnAhead.distance <= 300) drawArrow(turnAhead);
+
   roadName = navText || nearestRoad(list);
-  $('road').textContent = (roadName || '—') + '   ·   scale bar ' + 20 * mpp + ' m';
+  $('overlay').textContent = roadName;        // the same label the display shows
+  $('road').textContent = (roadName.replace(/\n/g, ' \u00b7 ') || '—') + '   ·   scale bar ' + 20 * mpp + ' m';
   frame = packFrame();
 }
 
@@ -389,6 +564,60 @@ function drawMarker(x, y, heading) {
   }
   ctx.stroke();
   ctx.fill();
+  ctx.restore();
+}
+
+// A large sign for the next turn, on the right. The row under it is left free
+// for the speed and messages that the display writes there itself.
+function drawArrow({ type, modifier }) {
+  const side = 32, size = 28;
+  ctx.save();
+  ctx.translate(W - size, H - size - 10);
+  ctx.scale(size / side, size / side);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-2, -2, side + 2, side + 2);
+  ctx.strokeStyle = ctx.fillStyle = '#fff';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(0.5, 0.5, side - 1, side - 1);
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'round';
+
+  // An arrow head at (x, y) pointing at this many degrees clockwise from up.
+  const head = (x, y, degrees) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(degrees * Math.PI / 180);
+    ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(7, 3); ctx.lineTo(-7, 3); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  };
+  const line = (...points) => {
+    ctx.beginPath();
+    points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke();
+  };
+
+  if (type === 'arrive') {
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(16, 16, 9, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(16, 16, 3, 0, 7); ctx.fill();
+  } else if (type === 'roundabout' || type === 'rotary') {
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(14, 17, 7, 0, 7); ctx.stroke();
+    line([14, 30], [14, 24]);
+    line([19, 12], [23, 9]);
+    head(24, 8, 45);
+  } else if (modifier === 'uturn') {
+    ctx.beginPath(); ctx.moveTo(22, 29); ctx.lineTo(22, 13); ctx.arc(16, 13, 6, 0, Math.PI, true); ctx.lineTo(10, 19); ctx.stroke();
+    head(10, 22, 180);
+  } else {
+    const angle = { 'slight right': 45, right: 90, 'sharp right': 135, 'slight left': -45, left: -90, 'sharp left': -135 }[modifier] || 0;
+    const a = angle * Math.PI / 180;
+    const start = [16 - Math.sign(angle) * 4, 29], bend = [start[0], 17];
+    const tip = [bend[0] + Math.sin(a) * 11, bend[1] - Math.cos(a) * 11];
+    line(start, bend, tip);
+    head(tip[0], tip[1], angle);
+  }
   ctx.restore();
 }
 
@@ -423,9 +652,10 @@ function packFrame() {
   const image = ctx.getImageData(0, 0, W, H);
   const d = image.data;
   const out = new Uint8Array(W * H / 8);
+  const flip = inverted !== flashOn;        // an alert flashes by swapping black and white
   for (let i = 0; i < W * H; i++) {
     let lit = d[i * 4] > 100;
-    if (inverted) lit = !lit;
+    if (flip) lit = !lit;
     if (lit) out[i >> 3] |= 1 << (i & 7);
     d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = lit ? 255 : 0;
     d[i * 4 + 3] = 255;
@@ -559,6 +789,11 @@ async function openChannel() {
   const server = await device.gatt.connect();
   const service = await server.getPrimaryService(SERVICE);
   channel = await service.getCharacteristic(DATA);
+  try {                                     // older ESP32 code has no buttons
+    const buttons = await service.getCharacteristic(BUTTONS);
+    buttons.addEventListener('characteristicvaluechanged', e => onButton(e.target.value.getUint8(0)));
+    await buttons.startNotifications();
+  } catch (e) { /* no buttons */ }
   lastSent = '';
   rotationSent = false;
   $('bleState').textContent = 'Bluetooth: connected to ' + (device.name || 'ESP32');
@@ -566,17 +801,22 @@ async function openChannel() {
   send();
 }
 
+// A ride can lose the link for minutes, so never give up.
+let reconnecting = false;
+
 async function reconnect() {
   channel = null;
   $('connect').classList.remove('on');
-  for (let attempt = 1; attempt <= 20; attempt++) {
+  if (reconnecting) return;
+  reconnecting = true;
+  for (let attempt = 1; !(channel && device.gatt.connected); attempt++) {
     $('bleState').textContent = 'Bluetooth: lost, reconnecting (' + attempt + ')';
-    await new Promise(done => setTimeout(done, 2000));
-    try { await openChannel(); return; } catch (e) { /* try again */ }
+    await new Promise(done => setTimeout(done, Math.min(5000, 1000 + attempt * 500)));
+    if (channel && device.gatt.connected) break;      // connected by hand meanwhile
+    try { await openChannel(); } catch (e) { channel = null; }
   }
-  $('bleState').textContent = 'Bluetooth: disconnected. Tap Connect ESP32.';
+  reconnecting = false;
 }
-
 $('connect').onclick = async () => {
   keepAwake();
   if (!navigator.bluetooth) {
@@ -657,6 +897,7 @@ function onPosition({ coords, timestamp }) {
     if (metresBetween(shown, p).distance < 30) blend = { lat: shown.lat - p.lat, lon: shown.lon - p.lon, at: Date.now() };
   }
   typedPlace = false;
+  countTrip();
   if (destination && !route) planRoute();
   else checkOffRoute();
   $('gpsState').textContent = 'GPS: ' + fix.lat.toFixed(5) + ', ' + fix.lon.toFixed(5) + ' (±' + Math.round(coords.accuracy) + ' m)';
@@ -723,7 +964,7 @@ function showRouteOnMap() {
   if (route && !navigating) {
     const bounds = new maplibregl.LngLatBounds();
     route.points.forEach(p => bounds.extend([p.lon, p.lat]));
-    map.fitBounds(bounds, { padding: 40 });
+    map.fitBounds(bounds, { padding: { top: 140, bottom: $('trip').offsetHeight + 40, left: 40, right: 60 } });
   }
 }
 
@@ -746,7 +987,7 @@ function showMeOnMap() {
   }
   meMarker.setRotation(fix.heading || 0);
   meMarker.setLngLat([fix.lon, fix.lat]);
-  if (navigating) map.easeTo({ center: [fix.lon, fix.lat], bearing: fix.heading ?? map.getBearing(), duration: 200, easing: x => x });
+  if (navigating && !panned()) map.easeTo({ center: [fix.lon, fix.lat], bearing: fix.heading ?? map.getBearing(), duration: 200, easing: x => x });
 }
 
 try {
@@ -754,13 +995,14 @@ try {
   map.addControl(new maplibregl.NavigationControl());
   map.on('load', () => {
     mapReady = true;
+    document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
     map.addSource('route', { type: 'geojson', data: routeLine() });
     map.addLayer({ id: 'route', type: 'line', source: 'route',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#1a73e8', 'line-width': 6 } });
+      paint: { 'line-color': '#1a73e8', 'line-width': lineWidth() * 2 } });
     showRouteOnMap();
   });
-  map.on('click', e => chooseDestination({ lat: e.lngLat.lat, lon: e.lngLat.lng, name: 'Pin on map' }));
+  map.on('click', e => $('results').childElementCount ? $('results').textContent = '' : chooseDestination({ lat: e.lngLat.lat, lon: e.lngLat.lng, name: 'Pin on map' }));
 } catch (e) {
   map = null;
   $('map').textContent = 'The phone map could not load. Search and the display still work.';
@@ -873,6 +1115,12 @@ let typedPlace = false, planning = false, offCount = 0, plannedAt = 0;
 
 const niceDistance = m => m >= 1000 ? (m / 1000).toFixed(1) + 'km' : Math.round(m / 10) * 10 + 'm';
 
+// 12-hour clock, such as 3:05 PM.
+function clockTime(ms) {
+  const d = new Date(ms);
+  return (d.getHours() % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0') + (d.getHours() < 12 ? ' AM' : ' PM');
+}
+
 // Short instruction for the display, or '' when there is nothing to do.
 function turnText(maneuver) {
   const { type, modifier, exit } = maneuver;
@@ -886,6 +1134,8 @@ function turnText(maneuver) {
 
 function chooseDestination(place) {
   keepAwake();
+  goWhenReady = false;
+  remember(null);
   destination = place;
   $('saveRow').hidden = false;
   route = null;
@@ -922,7 +1172,7 @@ async function planRoute() {
       const points = [], turns = [];
       let length = 0;
       for (const step of answer.routes[0].legs[0].steps) {
-        turns.push({ at: length, text: turnText(step.maneuver) });
+        turns.push({ at: length, text: turnText(step.maneuver), type: step.maneuver.type, modifier: step.maneuver.modifier });
         for (const [lon, lat] of step.geometry.coordinates) {
           const last = points[points.length - 1];
           if (last) length += metresBetween(last, { lat, lon }).distance;
@@ -937,6 +1187,7 @@ async function planRoute() {
         Math.max(1, Math.round(route.duration / 60)) + ' min';
       planning = false;
       update();
+      if (goWhenReady && !navigating) { goWhenReady = false; $('go').onclick(); }
     }
   } catch (e) {
     $('navState').textContent = 'No route (' + e.message + '). Tap the place again to retry.';
@@ -968,15 +1219,22 @@ function followRoute() {
   if (left < 30 && here.distance < 60) {
     navigating = false;
     navText = 'Arrived';
+    remember(null);
     levelMap();
     $('go').textContent = 'Start directions';
     $('navState').textContent = 'You have arrived at ' + destination.name + '.';
     return;
   }
   const next = route.turns.find(t => t.text && t.at > here.along + 5);
-  navText = (next ? next.text + ' ' + niceDistance(next.at - here.along) : 'Go on ' + niceDistance(left)).slice(0, 20);
-  $('navState').textContent = niceDistance(left) + ' to ' + destination.name + ', about ' +
-    Math.max(1, Math.round(route.duration * left / route.length / 60)) + ' min';
+  turnAhead = next ? { type: next.type, modifier: next.modifier, distance: next.at - here.along } : null;
+  // Flash once for each turn, shortly before it.
+  if (next && !next.alerted && next.at - here.along <= 100) { next.alerted = true; flash(); }
+  const eta = clockTime(Date.now() + route.duration * left / route.length * 1000);
+  const turn = (next ? next.text + ' ' + niceDistance(next.at - here.along) : 'Go on').slice(0, 20);
+  navText = eta + ' ' + niceDistance(left) + '\n' + turn;
+
+  $('navState').textContent = niceDistance(left) + ' to ' + destination.name + ', ETA ' + eta + ' (' +
+    Math.max(1, Math.round(route.duration * left / route.length / 60)) + ' min)';
 }
 
 // Find a new route after several GPS fixes well away from the old one.
@@ -992,6 +1250,9 @@ $('go').onclick = () => {
   startCompass();
   navigating = !navigating;
   navText = '';
+  goWhenReady = false;
+  remember(navigating ? destination : null);
+  if (navigating) addRecent(destination);
   $('go').textContent = navigating ? 'Stop directions' : 'Start directions';
   if (navigating) {
     headingUp = true;
@@ -1002,7 +1263,6 @@ $('go').onclick = () => {
   update();
   if (navigating && map && fix) {
     map.jumpTo({ center: [fix.lon, fix.lat], zoom: MAP_ZOOMS[navScale()], pitch: 45, bearing: fix.heading ?? 0 });
-    $('map').scrollIntoView({ behavior: 'smooth', block: 'center' });
   } else levelMap();
 };
 
@@ -1018,6 +1278,15 @@ $('navZoom').onchange = () => {
   update();
 };
 
+// Route line thickness in display pixels; the phone map line is twice as wide.
+const lineWidth = () => Number($('lineWidth').value);
+$('lineWidth').value = ['1', '3', '5', '7'].includes(localStorage.getItem('lineWidth')) ? localStorage.getItem('lineWidth') : '3';
+$('lineWidth').onchange = () => {
+  localStorage.setItem('lineWidth', $('lineWidth').value);
+  if (mapReady) map.setPaintProperty('route', 'line-width', lineWidth() * 2);
+  update();
+};
+
 function levelMap() {
   map?.jumpTo({ pitch: 0, bearing: 0 });
 }
@@ -1025,6 +1294,8 @@ function levelMap() {
 $('clear').onclick = () => {
   levelMap();
   destination = route = null;
+  goWhenReady = false;
+  remember(null);
   $('saveRow').hidden = true;
   navigating = false;
   navText = '';
@@ -1038,6 +1309,8 @@ $('clear').onclick = () => {
 };
 
 $('mode').onchange = () => {
+  goWhenReady = false;
+  remember(null);
   route = null;
   navigating = false;
   navText = '';
@@ -1047,14 +1320,131 @@ $('mode').onchange = () => {
   planRoute();
 };
 
+// ---------- Alerts ----------
+
+let turnAhead = null;                       // the next turn while directions are on
+let flashOn = false, flashTimer = 0;
+
+// Three short blinks of the whole picture.
+function flash() {
+  clearInterval(flashTimer);
+  let steps = 0;
+  flashTimer = setInterval(() => {
+    flashOn = ++steps % 2 === 1 && steps < 6;
+    if (steps >= 6) clearInterval(flashTimer);
+    update();
+  }, 400);
+}
+
+// ---------- Today's trip ----------
+
+const today = () => new Date().toDateString();
+let trip = { day: today(), metres: 0, seconds: 0 }, tripLast = null, tripStoredAt = 0;
+try {
+  const stored = JSON.parse(localStorage.getItem('trip'));
+  if (stored?.day === today()) trip = stored;
+} catch (e) { /* start from zero */ }
+
+function showTrip() {
+  const minutes = Math.round(trip.seconds / 60);
+  $('tripText').textContent = 'Today: ' + (trip.metres / 1000).toFixed(1) + ' km \u00b7 ' +
+    (minutes >= 60 ? Math.floor(minutes / 60) + ' h ' : '') + minutes % 60 + ' min driving';
+}
+
+// Counts only while moving, so GPS wobble at a standstill adds nothing.
+function countTrip() {
+  if (trip.day !== today()) trip = { day: today(), metres: 0, seconds: 0 };
+  if (fix.accuracy > 50) return;
+  if (tripLast) {
+    const metres = metresBetween(tripLast, fix).distance, seconds = (fix.at - tripLast.at) / 1000;
+    if (fix.speed <= MOVING) { tripLast = fix; return; }
+    // Wait until the step is bigger than the likely GPS error.
+    if (metres < Math.min(10, fix.accuracy || 10) && seconds < 10) return;
+    if (seconds > 0 && seconds <= 15 && metres / seconds < 60) { trip.metres += metres; trip.seconds += seconds; }
+  }
+  tripLast = fix;
+  showTrip();
+  if (Date.now() - tripStoredAt > 5000) { tripStoredAt = Date.now(); localStorage.setItem('trip', JSON.stringify(trip)); }
+}
+
+$('tripReset').onclick = () => {
+  trip = { day: today(), metres: 0, seconds: 0 };
+  localStorage.setItem('trip', JSON.stringify(trip));
+  showTrip();
+};
+showTrip();
+
+// ---------- Recent places, and carrying on after the page reloads ----------
+
+function recentPlaces() {
+  try { return JSON.parse(localStorage.getItem('recent')) || []; } catch (e) { return []; }
+}
+
+function addRecent({ lat, lon, name }) {
+  if (name === 'Pasted place' || name === 'Pin on map') name += ' \u00b7 ' + clockTime(Date.now());
+  const others = recentPlaces().filter(p => metresBetween(p, { lat, lon }).distance > 100);
+  localStorage.setItem('recent', JSON.stringify([{ lat, lon, name }, ...others].slice(0, 10)));
+}
+
+// The place being driven to, or null.
+function remember(place) {
+  if (place) localStorage.setItem('active', JSON.stringify({ lat: place.lat, lon: place.lon, name: place.name, at: Date.now() }));
+  else localStorage.removeItem('active');
+}
+
+// Shown when the empty search box is tapped.
+function showRecent() {
+  if ($('query').value.trim()) return;
+  $('results').textContent = '';
+  offer(savedPlaces().map(p => ({ ...p, label: '\u2605 ' + p.name })));
+  offer(recentPlaces().map(p => ({ ...p, label: '\u21ba ' + p.name })));
+}
+$('query').addEventListener('focus', showRecent);
+$('query').addEventListener('input', showRecent);
+
+// ---------- Paste and go ----------
+
+let goWhenReady = false;                    // start directions as soon as the route is found
+
+function pasteAndGo(words) {
+  const point = parseCoordinates(words.trim());
+  if (!point) return false;
+  $('query').value = words.trim();
+  $('query').blur();
+  $('results').textContent = '';
+  chooseDestination({ ...point, name: 'Pasted place' });
+  goWhenReady = true;
+  return true;
+}
+
+$('query').addEventListener('paste', e => {
+  keepAwake();
+  startCompass();                           // iOS only allows this during the paste itself
+  if (pasteAndGo(e.clipboardData?.getData('text') || '')) e.preventDefault();
+});
+
+$('pasteGo').onclick = async () => {
+  keepAwake();
+  // Both must be asked for straight from the tap.
+  const reading = navigator.clipboard?.readText ? navigator.clipboard.readText() : Promise.reject();
+  startCompass();
+  let words = '';
+  try { words = await reading; } catch (e) { /* not allowed: paste by hand below */ }
+  if (words && pasteAndGo(words)) return;
+  $('query').value = words.trim();
+  if (words.trim()) $('searchForm').requestSubmit();
+  else {
+    $('query').focus();
+    toast('Press and hold the search box, then tap Paste.');
+  }
+};
+
 // ---------- Controls ----------
 
 function zoom(step) {
   scaleIndex = Math.max(0, Math.min(SCALES.length - 1, scaleIndex + step));
   update();
 }
-$('zoomIn').onclick = () => zoom(-1);
-$('zoomOut').onclick = () => zoom(1);
 $('rotate').onclick = () => { headingUp = !headingUp; $('rotate').classList.toggle('on', headingUp); update(); };
 $('invert').onclick = () => { inverted = !inverted; $('invert').classList.toggle('on', inverted); update(); };
 // Match the preview canvas to the way the display is mounted.
@@ -1088,6 +1478,48 @@ async function keepAwake() {
   try { await navigator.bluetooth?.setScreenDimEnabled?.(true); } catch (e) { /* Bluefy only */ }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && (watchId != null || channel)) keepAwake(); });
+// ---------- Tabs, location button and messages ----------
+
+for (const tab of document.querySelectorAll('nav button')) {
+  tab.onclick = () => { document.body.dataset.tab = tab.dataset.tab; };
+}
+
+// Keeps the map's own buttons above the directions card.
+new ResizeObserver(() => document.documentElement.style.setProperty('--card-h', $('trip').offsetHeight + 10 + 'px')).observe($('trip'));
+
+$('locate').onclick = () => {
+  keepAwake();
+  startCompass();
+  if (watchId == null && !typedPlace) startGps();
+  if (!fix) return;
+  recenter();
+  map?.easeTo({ center: [fix.lon, fix.lat], zoom: Math.max(map.getZoom(), 16) });
+};
+
+// Problems show briefly over the map, so they are not hidden away in Settings.
+let toastTimer = 0;
+function toast(message) {
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4000);
+}
+for (const id of ['bleState', 'gpsState', 'mapState']) {
+  new MutationObserver(() => {
+    const message = $(id).textContent;
+    // Routine readings are left out.
+    if (!/^GPS: -?\d|^Map: loaded|reconnecting \((?!1\))/.test(message)) toast(message);
+  }).observe($(id), { childList: true });
+}
+// If the page was closed or reloaded while driving, set the same destination again.
+try {
+  const active = JSON.parse(localStorage.getItem('active'));
+  if (active && Date.now() - active.at < 6 * 3600 * 1000) {
+    chooseDestination(active);
+    remember(active);
+    toast('Your trip is back. Tap Start directions, then ESP32.');
+  }
+} catch (e) { /* nothing to restore */ }
 </script>
 </body>
 </html>
