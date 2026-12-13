@@ -63,7 +63,7 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
   .note { color: var(--muted); font-size: 13px; }
   .group .note { margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-  #view { position: relative; width: 184px; padding: 0; }
+  #view { position: relative; width: 184px; padding: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   #view:has(canvas.landscape) { width: 100%; }
   #view canvas { display: block; width: 100%; image-rendering: pixelated; background: #000; border: 6px solid #05070a; border-radius: 14px; box-shadow: 0 8px 30px #0008; touch-action: none; cursor: grab; }
   #overlay { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 2px 4px; background: #000; color: #fff; font: bold 13px/1.3 ui-monospace, Menlo, monospace; white-space: pre; pointer-events: none; }
@@ -376,47 +376,54 @@ function recenter() {
 }
 $('recenter').onclick = recenter;
 
-// One finger drags the black map, two fingers pinch to zoom.
-const fingers = new Map();                  // pointer id -> last position
+// One finger drags the black map, two fingers pinch to zoom. Every touch event
+// lists the fingers that are down right now, so a lost "finger lifted" event
+// cannot leave the map stuck.
+let held = null;                            // where the dragging finger was
 let pinch = 0;                              // finger distance at the last zoom step
 let pinched = false;                        // no dragging until every finger is lifted
 
-const spread = () => {
-  const [a, b] = [...fingers.values()];
-  return Math.hypot(a.x - b.x, a.y - b.y);
-};
+const spot = t => ({ x: t.clientX, y: t.clientY });
+const spread = ([a, b]) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 
-canvas.addEventListener('pointerdown', e => {
-  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (fingers.size === 2) { pinch = spread(); pinched = true; }
-  try { canvas.setPointerCapture(e.pointerId); } catch (error) { /* touch still works */ }
-});
+function dragTo(here) {
+  if (!held || !fix) return;
+  // The preview is shown bigger than the display, so scale the finger movement down.
+  const scale = W / canvas.clientWidth;
+  const dx = (here.x - held.x) * scale, dy = (here.y - held.y) * scale;
+  if (Math.hypot(dx, dy) < 1) return;
+  held = here;
+  moveView(-dx, -dy);                       // the map follows the finger
+}
 
-canvas.addEventListener('pointermove', e => {
-  const last = fingers.get(e.pointerId);
-  if (!last || !fix) return;
-  const here = { x: e.clientX, y: e.clientY };
-  if (fingers.size === 1) {
-    if (pinched) return;
-    // The preview is shown bigger than the display, so scale the finger movement down.
-    const scale = W / canvas.clientWidth;
-    const dx = (here.x - last.x) * scale, dy = (here.y - last.y) * scale;
-    if (Math.hypot(dx, dy) < 1) return;
-    fingers.set(e.pointerId, here);
-    moveView(-dx, -dy);                     // the map follows the finger
-    return;
-  }
-  fingers.set(e.pointerId, here);
-  const now = spread();
-  if (now > pinch * 1.35) { pinch = now; zoom(-1); }        // fingers apart: closer
-  else if (now < pinch / 1.35) { pinch = now; zoom(1); }    // together: further
-});
+function touched(e) {
+  e.preventDefault();                       // the page must not scroll or zoom instead
+  const fingers = e.targetTouches;
+  if (fingers.length >= 2) {
+    const now = spread(fingers);
+    if (!pinched || e.type === 'touchstart') pinch = now;
+    pinched = true;
+    held = null;
+    if (now > pinch * 1.35) { pinch = now; zoom(-1); }        // fingers apart: closer
+    else if (now < pinch / 1.35) { pinch = now; zoom(1); }    // together: further
+  } else if (!fingers.length) {
+    held = null;
+    pinched = false;
+  } else if (e.type === 'touchstart') {     // a fresh single finger always starts over
+    pinched = false;
+    held = spot(fingers[0]);
+  } else if (!pinched) dragTo(spot(fingers[0]));
+}
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
+  canvas.addEventListener(type, touched, { passive: false });
 
-for (const type of ['pointerup', 'pointercancel'])
-  canvas.addEventListener(type, e => { fingers.delete(e.pointerId); if (!fingers.size) pinched = false; });
+// A mouse, for trying it on a computer.
+canvas.addEventListener('mousedown', e => { held = spot(e); });
+window.addEventListener('mousemove', e => { if (e.buttons === 1) dragTo(spot(e)); });
+window.addEventListener('mouseup', () => { held = null; });
+
 // Stops iPhone zooming the whole page instead.
 canvas.addEventListener('gesturestart', e => e.preventDefault());
-
 // ESP32 buttons: 1 up, 2 down, 3 left, 4 right, 5 centre.
 function onButton(code) {
   if (!fix) return;
