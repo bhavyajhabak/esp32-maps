@@ -25,20 +25,35 @@
   .me { width: 34px; height: 34px; }
   .me svg { width: 100%; height: 100%; display: block; }
   #top { position: fixed; z-index: 3; top: calc(env(safe-area-inset-top) + 10px); left: 10px; right: 10px; max-width: 520px; margin: 0 auto; }
+  #hud { display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: rgba(18, 23, 30, 0.82); border: 1px solid #3d8bff66; border-radius: 18px; box-shadow: 0 8px 28px #0008; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  #hudArrow { width: 64px; height: 64px; }
+  #hudText { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #hudDist { font-size: 30px; line-height: 1.1; }
+  #hudTurn { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #hudTrip { color: var(--muted); }
+  #hudSpeed { display: flex; flex-direction: column; align-items: center; min-width: 58px; }
+  #hudSpeed b { font-size: 28px; line-height: 1.1; }
+  #hudSpeed small { color: var(--muted); }
+  body.driving #searchForm, body.driving #saveRow { display: none !important; }
+  body.driving .maplibregl-ctrl-top-right { top: calc(env(safe-area-inset-top) + 156px); }
   #searchForm { display: flex; gap: 6px; padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 6px 20px #0006; }
   #query { flex: 1; border: 0; outline: 0; padding: 10px; }
   #searchForm button { background: var(--accent); border-color: var(--accent); color: #fff; }
   #chips { display: flex; gap: 8px; margin-top: 8px; }
   #chips button { display: flex; align-items: center; gap: 8px; padding: 7px 13px; font-size: 14px; border-radius: 20px; box-shadow: 0 3px 10px #0005; }
+  #chips button { white-space: nowrap; }
   #chips button::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #66707c; }
   #chips button.on::before { background: var(--good); }
   #chips #pasteGo { margin-left: auto; background: var(--accent); border-color: var(--accent); }
-  #chips #pasteGo::before { display: none; }
+  #chips #pasteGo::before, #chips #home::before { display: none; }
   #results { max-height: 48vh; overflow-y: auto; margin-top: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 6px 20px #0006; }
   #results:empty { display: none; }
   #results button { display: block; width: 100%; text-align: left; font-size: 14px; font-weight: 500; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
   #results p { margin: 0; padding: 12px 14px; color: var(--muted); font-size: 13px; }
   #locate { position: fixed; z-index: 2; right: 10px; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + var(--card-h) + 36px); width: 48px; height: 48px; padding: 0; border-radius: 50%; font-size: 22px; box-shadow: 0 4px 14px #0007; }
+  #sleep { position: fixed; z-index: 2; right: 10px; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + var(--card-h) + 92px); width: 48px; height: 48px; padding: 0; border-radius: 50%; font-size: 20px; box-shadow: 0 4px 14px #0007; }
+  #dark { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; align-items: flex-end; justify-content: center; touch-action: none; }
+  #dark p { color: #333; font-size: 12px; margin-bottom: calc(env(safe-area-inset-bottom) + 30px); }
   #trip { position: fixed; z-index: 2; left: 10px; right: 10px; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + 10px); max-width: 520px; margin: 0 auto; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 -4px 24px #0006; }
   #navState { margin: 0 2px 10px; font-weight: 600; }
   .row { display: flex; gap: 8px; }
@@ -46,6 +61,8 @@
   #go { flex: 1.6; background: var(--accent); border-color: var(--accent); color: #fff; }
   #saveRow { margin-bottom: 8px; }
   #saveName { flex: 1; }
+  #choices { margin-bottom: 8px; }
+  #choices button { flex: 1; padding: 8px 4px; font-size: 14px; }
   #toast { position: fixed; z-index: 6; left: 16px; right: 16px; top: 40%; max-width: 420px; margin: 0 auto; padding: 12px 16px; text-align: center; background: #000d; border-radius: 14px; pointer-events: none; }
 
   /* Display and settings screens */
@@ -66,8 +83,14 @@
   #view { position: relative; width: 184px; padding: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   #view:has(canvas.landscape) { width: 100%; }
   #view canvas { display: block; width: 100%; image-rendering: pixelated; background: #000; border: 6px solid #05070a; border-radius: 14px; box-shadow: 0 8px 30px #0008; touch-action: none; cursor: grab; }
-  #overlay { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 2px 4px; background: #000; color: #fff; font: bold 13px/1.3 ui-monospace, Menlo, monospace; white-space: pre; pointer-events: none; }
-  #overlay:empty { display: none; }
+  #overlay { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 0 4px; background: #000; color: #fff; font: bold calc(var(--u, 2.6px) * var(--size, 9))/calc(var(--u, 2.6px) * var(--line, 8)) ui-monospace, Menlo, monospace; white-space: pre; pointer-events: none; }
+  #overlay:empty, #turnLine:empty { display: none; }
+  /* The turn instruction, in the blue part of the screen. */
+  #turnLine { position: absolute; left: 8px; top: 8px; padding: 0 3px; background: #000; color: #fff; font: bold calc(var(--u, 2.6px) * var(--size, 9))/calc(var(--u, 2.6px) * 9) ui-monospace, Menlo, monospace; white-space: pre; pointer-events: none; }
+  #overlay.low { top: auto; bottom: 8px; }
+  /* Upright, the label reads up the side, as it does on the display. */
+  #overlay.side { top: calc(100% - 8px); transform-origin: top left; transform: rotate(-90deg); max-width: none; }
+  #overlay.side.right { left: calc(100% - 8px - var(--u, 2.6px) * 16); }
   #road { text-align: center; margin-top: 10px; margin-bottom: 10px; color: var(--muted); font-size: 13px; }
 
   nav { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; display: flex; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
@@ -79,19 +102,26 @@
 <div id="map"></div>
 
 <div id="top">
-  <form id="searchForm">
+  <div id="hud" hidden>
+    <canvas id="hudArrow" width="96" height="96"></canvas>
+    <div id="hudText"><b id="hudDist"></b><span id="hudTurn"></span><small id="hudTrip"></small></div>
+    <div id="hudSpeed"><b id="hudKmh">0</b><small>km/h</small></div>
+  </div>  <form id="searchForm">
     <input id="query" type="text" placeholder="Search or paste location" enterkeyhint="search" autocomplete="off">
     <button>Search</button>
   </form>
-  <div id="chips"><button id="connect">ESP32</button><button id="gps">GPS</button><button id="pasteGo" type="button">Paste &amp; go</button></div>
+  <div id="chips"><button id="connect">ESP32</button><button id="gps">GPS</button><button id="home" type="button">Home</button><button id="pasteGo" type="button">Paste &amp; go</button></div>
   <div id="results"></div>
 </div>
 
 <button id="locate" type="button" aria-label="Show my location">&#9678;</button>
 
+<button id="sleep" type="button" aria-label="Black screen">&#9790;</button>
+<div id="dark" hidden><p>Still working. Tap twice to wake.</p></div>
 <section id="trip">
   <p id="navState">Search a place, or tap the map, to choose where to go.</p>
-  <div class="row" id="saveRow" hidden><input id="saveName" type="text" placeholder="Name this place"><button id="save" type="button">Save</button></div>
+  <div class="row" id="choices" hidden></div>
+  <div class="row" id="saveRow" hidden><input id="saveName" type="text" placeholder="Name this place"><button id="save" type="button">Save</button><button id="setHome" type="button">Set as home</button></div>
   <div class="row">
     <select id="mode" aria-label="Travel by"><option value="car">Car / bike</option><option value="bike">Cycle</option><option value="foot">Walk</option></select>
     <button id="go" disabled>Start directions</button>
@@ -101,7 +131,7 @@
 
 <div class="page" id="displayPage">
   <h1>Display</h1>
-  <div id="view"><canvas id="screen" width="64" height="128"></canvas><div id="overlay"></div></div>
+  <div id="view"><canvas id="screen" width="64" height="128"></canvas><div id="overlay"></div><div id="turnLine"></div></div>
   <p class="note" style="text-align:center">Drag to move &middot; pinch to zoom</p>
   <p id="road">&nbsp;</p>
   <div class="row" id="recenterRow" hidden><button id="recenter" style="flex:1">Recenter</button></div>
@@ -119,6 +149,11 @@
       <select id="navZoom"><option value="0">Very close</option><option value="1">Close</option><option value="2">Medium</option><option value="3">Far</option></select></div>
     <div class="item"><label for="lineWidth">Route line</label>
       <select id="lineWidth"><option value="1">Thin</option><option value="3">Medium</option><option value="5">Thick</option><option value="7">Extra thick</option></select></div>
+  </div>
+  <h2>Home</h2>
+  <div class="group">
+    <p class="note" id="homeText">Not set</p>
+    <div class="item"><button id="homeHere" type="button">Use where I am now</button><button id="homeClear" type="button">Clear</button></div>
   </div>
   <h2>Driving</h2>
   <div class="group">
@@ -139,7 +174,7 @@
     <p class="note" id="timing">Display update: not measured yet</p>
     <p class="note" id="mapState">Map: waiting for a location</p>
   </div>
-  <p class="note">Keep this page open with the screen on. Map: <a href="https://openfreemap.org">OpenFreeMap</a> &copy; OpenMapTiles, data &copy; OpenStreetMap contributors. Search: Nominatim and Photon. Routes: OSRM on routing.openstreetmap.de. Your search words, start and destination are sent to those services.</p>
+  <p class="note">Keep this page open with the screen on. Map: <a href="https://openfreemap.org">OpenFreeMap</a> &copy; OpenMapTiles, data &copy; OpenStreetMap contributors. Satellite photos: Esri World Imagery. Search: Nominatim and Photon. Routes: OSRM on routing.openstreetmap.de. Your search words, start and destination are sent to those services.</p>
 </div>
 
 <div id="toast" hidden></div>
@@ -446,8 +481,12 @@ function drawMap(me) {
   const mpp = SCALES[scaleIndex];
   const rotate = headingUp && fix.heading != null;
   const angle = rotate ? -fix.heading * Math.PI / 180 : 0;
-  const cx = W / 2, cy = rotate ? Math.round(H * 0.69) : H / 2;
-  const list = visibleTiles(mpp);
+  // The panel has a 16-pixel yellow strip, kept for words. The map is drawn only
+  // in the blue part: under the strip (or over it) sideways, beside it upright.
+  const wide = W > H, turnedOver = rotation === 0 ? false : rotation === 2 || rotation === 3;
+  const left = !wide && !turnedOver ? 16 : 0, width = wide ? W : W - 16;
+  const top = wide && !turnedOver ? 16 : 0, tall = wide ? H - 16 : H;
+  const cx = left + width / 2, cy = top + (rotate ? Math.round(tall * 0.69) : tall / 2);  const list = visibleTiles(mpp);
   const size = tileMetres(fix.lat) / mpp;   // one tile in screen pixels
   const cos = Math.cos(angle), sin = Math.sin(angle);
   const toScreen = (tile, extent, p) => {
@@ -532,15 +571,16 @@ function drawMap(me) {
 
   // Scale bar, 20 pixels long, bottom left.
   ctx.fillStyle = '#000';
-  ctx.fillRect(0, H - 6, 24, 6);
+  const base = top + tall;
+  ctx.fillRect(left, base - 6, 24, 6);
   ctx.fillStyle = '#fff';
-  ctx.fillRect(2, H - 3, 20, 1);
-  ctx.fillRect(2, H - 5, 1, 4);
-  ctx.fillRect(21, H - 5, 1, 4);
+  ctx.fillRect(left + 2, base - 3, 20, 1);
+  ctx.fillRect(left + 2, base - 5, 1, 4);
+  ctx.fillRect(left + 21, base - 5, 1, 4);
 
   if (rotate) {                             // small pointer towards north
     ctx.save();
-    ctx.translate(W - 9, W < H ? (navigating ? 46 : 28) : 9);   // below the label
+    ctx.translate(left + width - 9, top + 9 + (navText && !wide ? 22 : 0));
     ctx.rotate(angle);
     ctx.fillStyle = '#000';
     ctx.beginPath(); ctx.arc(0, 0, 8, 0, 7); ctx.fill();
@@ -549,10 +589,26 @@ function drawMap(me) {
     ctx.restore();
   }
 
-  if (navigating && turnAhead && turnAhead.distance <= 300) drawArrow(turnAhead);
-
+  if (navigating && turnAhead && turnAhead.distance <= 300) drawArrow(turnAhead, left + width, wide ? base : base - 8);
+  // Last of all, nothing of the picture is left in the yellow strip.
+  ctx.fillStyle = '#000';
+  if (wide) ctx.fillRect(0, turnedOver ? tall : 0, W, 16);
+  else ctx.fillRect(turnedOver ? width : 0, 0, 16, H);
   roadName = navText || nearestRoad(list);
-  $('overlay').textContent = roadName;        // the same label the display shows
+  // Sideways, both lines of the directions share the yellow strip. Upright, the
+  // time and distance have the strip and the turn goes in the blue column.
+  const [first = '', turnText = ''] = roadName.split('\n');
+  const both = wide && turnText !== '';
+  $('overlay').textContent = both ? roadName : first;
+  $('overlay').style.setProperty('--size', Math.min(both ? 9 : turnText ? 14 : 12,
+    204 / Math.max(1, first.length, both ? turnText.length : 0)).toFixed(1));
+  $('overlay').style.setProperty('--line', both ? 8 : 16);
+  const lines = !wide && turnText ? turnText.split(/ (?=\S+$)/) : [];   // words above distance
+  const turnBox = $('turnLine');
+  turnBox.textContent = lines.join('\n');
+  turnBox.style.setProperty('--size', Math.min(9, 72 / Math.max(1, ...lines.map(l => l.length))).toFixed(1));
+  turnBox.style.left = !turnedOver ? 'calc(8px + var(--u, 2.6px) * 16)' : '8px';
+  $('overlay').className = wide ? (turnedOver ? 'low' : '') : (turnedOver ? 'side right' : 'side');
   $('road').textContent = (roadName.replace(/\n/g, ' \u00b7 ') || '—') + '   ·   scale bar ' + 20 * mpp + ' m';
   frame = packFrame();
 }
@@ -574,48 +630,53 @@ function drawMarker(x, y, heading) {
   ctx.restore();
 }
 
-// A large sign for the next turn, on the right. The row under it is left free
-// for the speed and messages that the display writes there itself.
-function drawArrow({ type, modifier }) {
+// A large sign for the next turn, in the corner of the blue part.
+function drawArrow({ type, modifier }, edge, floor) {
   const side = 32, size = 28;
   ctx.save();
-  ctx.translate(W - size, H - size - 10);
+  ctx.translate(edge - size, floor - size);
   ctx.scale(size / side, size / side);
   ctx.fillStyle = '#000';
   ctx.fillRect(-2, -2, side + 2, side + 2);
   ctx.strokeStyle = ctx.fillStyle = '#fff';
   ctx.lineWidth = 1;
   ctx.strokeRect(0.5, 0.5, side - 1, side - 1);
-  ctx.lineWidth = 5;
-  ctx.lineCap = 'butt';
-  ctx.lineJoin = 'round';
+  arrowShape(ctx, type, modifier);
+  ctx.restore();
+}
+
+// The arrow itself, in a 32 by 32 square.
+function arrowShape(g, type, modifier) {
+  g.lineWidth = 5;
+  g.lineCap = 'butt';
+  g.lineJoin = 'round';
 
   // An arrow head at (x, y) pointing at this many degrees clockwise from up.
   const head = (x, y, degrees) => {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(degrees * Math.PI / 180);
-    ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(7, 3); ctx.lineTo(-7, 3); ctx.closePath(); ctx.fill();
-    ctx.restore();
+    g.save();
+    g.translate(x, y);
+    g.rotate(degrees * Math.PI / 180);
+    g.beginPath(); g.moveTo(0, -6); g.lineTo(7, 3); g.lineTo(-7, 3); g.closePath(); g.fill();
+    g.restore();
   };
   const line = (...points) => {
-    ctx.beginPath();
-    points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-    ctx.stroke();
+    g.beginPath();
+    points.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+    g.stroke();
   };
 
   if (type === 'arrive') {
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(16, 16, 9, 0, 7); ctx.stroke();
-    ctx.beginPath(); ctx.arc(16, 16, 3, 0, 7); ctx.fill();
+    g.lineWidth = 3;
+    g.beginPath(); g.arc(16, 16, 9, 0, 7); g.stroke();
+    g.beginPath(); g.arc(16, 16, 3, 0, 7); g.fill();
   } else if (type === 'roundabout' || type === 'rotary') {
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(14, 17, 7, 0, 7); ctx.stroke();
+    g.lineWidth = 3;
+    g.beginPath(); g.arc(14, 17, 7, 0, 7); g.stroke();
     line([14, 30], [14, 24]);
     line([19, 12], [23, 9]);
     head(24, 8, 45);
   } else if (modifier === 'uturn') {
-    ctx.beginPath(); ctx.moveTo(22, 29); ctx.lineTo(22, 13); ctx.arc(16, 13, 6, 0, Math.PI, true); ctx.lineTo(10, 19); ctx.stroke();
+    g.beginPath(); g.moveTo(22, 29); g.lineTo(22, 13); g.arc(16, 13, 6, 0, Math.PI, true); g.lineTo(10, 19); g.stroke();
     head(10, 22, 180);
   } else {
     const angle = { 'slight right': 45, right: 90, 'sharp right': 135, 'slight left': -45, left: -90, 'sharp left': -135 }[modifier] || 0;
@@ -625,7 +686,6 @@ function drawArrow({ type, modifier }) {
     line(start, bend, tip);
     head(tip[0], tip[1], angle);
   }
-  ctx.restore();
 }
 
 function nearestRoad(list) {
@@ -716,6 +776,7 @@ function view() {
 function update() {
   if (!fix) return;
   followRoute();
+  showHud();
   const real = fix;
   fix = view();
   shown = fix;
@@ -966,10 +1027,13 @@ function routeLine() {
 }
 
 function showRouteOnMap() {
+  showChoices();
   if (!mapReady) return;
   map.getSource('route').setData(routeLine());
+  map.getSource('others').setData(otherLines());
   if (route && !navigating) {
     const bounds = new maplibregl.LngLatBounds();
+    choices.forEach(r => r.points.forEach(p => bounds.extend([p.lon, p.lat])));
     route.points.forEach(p => bounds.extend([p.lon, p.lat]));
     map.fitBounds(bounds, { padding: { top: 140, bottom: $('trip').offsetHeight + 40, left: 40, right: 60 } });
   }
@@ -994,7 +1058,7 @@ function showMeOnMap() {
   }
   meMarker.setRotation(fix.heading || 0);
   meMarker.setLngLat([fix.lon, fix.lat]);
-  if (navigating && !panned()) map.easeTo({ center: [fix.lon, fix.lat], bearing: fix.heading ?? map.getBearing(), duration: 200, easing: x => x });
+  if (navigating && !panned() && Date.now() > flyingUntil && $('dark').hidden) map.easeTo({ center: [fix.lon, fix.lat], bearing: fix.heading ?? map.getBearing(), duration: 200, easing: x => x });
 }
 
 try {
@@ -1003,16 +1067,43 @@ try {
   map.on('load', () => {
     mapReady = true;
     document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+    addSatellite();
+    map.addSource('others', { type: 'geojson', data: otherLines() });
+    map.addLayer({ id: 'others', type: 'line', source: 'others',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#8a93a0', 'line-width': 7 } });
     map.addSource('route', { type: 'geojson', data: routeLine() });
     map.addLayer({ id: 'route', type: 'line', source: 'route',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': '#1a73e8', 'line-width': lineWidth() * 2 } });
     showRouteOnMap();
   });
-  map.on('click', e => $('results').childElementCount ? $('results').textContent = '' : chooseDestination({ lat: e.lngLat.lat, lon: e.lngLat.lng, name: 'Pin on map' }));
+  map.on('click', e => {
+    if ($('results').childElementCount) { $('results').textContent = ''; return; }
+    const { x, y } = e.point;
+    const grey = mapReady ? map.queryRenderedFeatures([[x - 10, y - 10], [x + 10, y + 10]], { layers: ['others'] }) : [];
+    if (grey.length) chooseRoute(choices[grey[0].properties.index]);
+    else chooseDestination({ lat: e.lngLat.lat, lon: e.lngLat.lng, name: 'Pin on map' });
+  });
 } catch (e) {
   map = null;
   $('map').textContent = 'The phone map could not load. Search and the display still work.';
+}
+
+// ---------- Satellite view ----------
+
+// Photos laid over the drawn map, with its names kept on top. Added before the
+// route lines, so those stay above both.
+function addSatellite() {
+  const names = map.getStyle().layers.filter(layer => layer.type === 'symbol');
+  map.addSource('photos', { type: 'raster', tileSize: 256, maxzoom: 18,
+    tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+    attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' });
+  map.addLayer({ id: 'photos', type: 'raster', source: 'photos' });
+  names.forEach(layer => map.moveLayer(layer.id));
+  // Drawn 3D buildings would hide the photos of the real ones.
+  for (const layer of map.getStyle().layers)
+    if (layer.type === 'fill-extrusion') map.setLayoutProperty(layer.id, 'visibility', 'none');
 }
 
 // ---------- Search ----------
@@ -1118,7 +1209,7 @@ $('save').onclick = () => {
 // ---------- Directions ----------
 
 let destination = null, route = null, navigating = false, navText = '';
-let typedPlace = false, planning = false, offCount = 0, plannedAt = 0;
+let typedPlace = false, planning = false, offCount = 0, plannedAt = 0, rerouting = false;
 
 const niceDistance = m => m >= 1000 ? (m / 1000).toFixed(1) + 'km' : Math.round(m / 10) * 10 + 'm';
 
@@ -1163,6 +1254,56 @@ function chooseDestination(place) {
   }
 }
 
+// The server's answer for one route, as points and turns.
+function readRoute(found) {
+  const points = [], turns = [];
+  let length = 0;
+  for (const step of found.legs[0].steps) {
+    turns.push({ at: length, text: turnText(step.maneuver), type: step.maneuver.type, modifier: step.maneuver.modifier });
+    for (const [lon, lat] of step.geometry.coordinates) {
+      const last = points[points.length - 1];
+      if (last) length += metresBetween(last, { lat, lon }).distance;
+      points.push({ lat, lon, wx: worldX(lon), wy: worldY(lat), at: length });
+    }
+  }
+  return { points, turns, length, duration: found.duration };
+}
+
+const minutes = r => Math.max(1, Math.round(r.duration / 60)) + ' min';
+const describeRoute = () => { $('navState').textContent = destination.name + ': ' + niceDistance(route.length) + ', about ' + minutes(route); };
+
+// ---------- Choosing between routes ----------
+
+let choices = [];
+
+// One button for each route, when there is more than one and you have not set off.
+function showChoices() {
+  const offer = route && !navigating && choices.length > 1;
+  $('choices').hidden = !offer;
+  $('choices').textContent = '';
+  if (!offer) return;
+  choices.forEach(r => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = minutes(r) + ' \u00b7 ' + niceDistance(r.length);
+    button.classList.toggle('on', r === route);
+    button.onclick = () => chooseRoute(r);
+    $('choices').append(button);
+  });
+}
+
+function chooseRoute(r) {
+  route = r;
+  describeRoute();
+  showRouteOnMap();
+  update();
+}
+
+// The routes not chosen, drawn grey on the phone map.
+const otherLines = () => ({ type: 'FeatureCollection', features: (route && !navigating ? choices : [])
+  .map((r, index) => ({ r, index })).filter(({ r }) => r !== route)
+  .map(({ r, index }) => ({ type: 'Feature', properties: { index }, geometry: { type: 'LineString', coordinates: r.points.map(p => [p.lon, p.lat]) } })) });
+
 async function planRoute() {
   if (!destination || !fix || planning) return;
   planning = true;
@@ -1171,27 +1312,18 @@ async function planRoute() {
   $('navState').textContent = 'Finding a route to ' + wanted.name + '…';
   try {
     const url = 'https://routing.openstreetmap.de/routed-' + $('mode').value + '/route/v1/driving/' +
-      fix.lon + ',' + fix.lat + ';' + wanted.lon + ',' + wanted.lat + '?overview=false&geometries=geojson&steps=true';
+      fix.lon + ',' + fix.lat + ';' + wanted.lon + ',' + wanted.lat + '?overview=false&geometries=geojson&steps=true' +
+      (navigating ? '' : '&alternatives=true');
     const r = await fetch(url);
     const answer = await r.json();
     if (answer.code !== 'Ok') throw new Error(answer.message || answer.code);
     if (wanted === destination) {
-      const points = [], turns = [];
-      let length = 0;
-      for (const step of answer.routes[0].legs[0].steps) {
-        turns.push({ at: length, text: turnText(step.maneuver), type: step.maneuver.type, modifier: step.maneuver.modifier });
-        for (const [lon, lat] of step.geometry.coordinates) {
-          const last = points[points.length - 1];
-          if (last) length += metresBetween(last, { lat, lon }).distance;
-          points.push({ lat, lon, wx: worldX(lon), wy: worldY(lat), at: length });
-        }
-      }
-      route = { points, turns, length, duration: answer.routes[0].duration };
+      choices = answer.routes.map(readRoute);
+      route = choices[0];                    // the quickest one
       offCount = 0;
       $('go').disabled = false;
       showRouteOnMap();
-      $('navState').textContent = wanted.name + ': ' + niceDistance(length) + ', about ' +
-        Math.max(1, Math.round(route.duration / 60)) + ' min';
+      describeRoute();
       planning = false;
       update();
       if (goWhenReady && !navigating) { goWhenReady = false; $('go').onclick(); }
@@ -1200,6 +1332,7 @@ async function planRoute() {
     $('navState').textContent = 'No route (' + e.message + '). Tap the place again to retry.';
   }
   planning = false;
+  if (rerouting) { rerouting = false; update(); }
   // The destination was changed while this route was loading.
   if (destination && wanted !== destination) planRoute();
 }
@@ -1234,11 +1367,13 @@ function followRoute() {
   }
   const next = route.turns.find(t => t.text && t.at > here.along + 5);
   turnAhead = next ? { type: next.type, modifier: next.modifier, distance: next.at - here.along } : null;
+  guide = { turn: rerouting ? 'Rerouting...' : next ? next.text : 'Go on', distance: next ? next.at - here.along : left, left };
   // Flash once for each turn, shortly before it.
   if (next && !next.alerted && next.at - here.along <= 100) { next.alerted = true; flash(); }
   const eta = clockTime(Date.now() + route.duration * left / route.length * 1000);
-  const turn = (next ? next.text + ' ' + niceDistance(next.at - here.along) : 'Go on').slice(0, 20);
+  const turn = rerouting ? 'Rerouting...' : (next ? next.text + ' ' + niceDistance(next.at - here.along) : 'Go on').slice(0, 20);
   navText = eta + ' ' + niceDistance(left) + '\n' + turn;
+  guide.eta = eta;
 
   $('navState').textContent = niceDistance(left) + ' to ' + destination.name + ', ETA ' + eta + ' (' +
     Math.max(1, Math.round(route.duration * left / route.length / 60)) + ' min)';
@@ -1247,9 +1382,13 @@ function followRoute() {
 // Find a new route after several GPS fixes well away from the old one.
 function checkOffRoute() {
   if (!navigating || !route) return;
-  const off = positionOnRoute().distance > Math.max(50, fix.accuracy || 0);
+  const off = positionOnRoute().distance > Math.max(40, fix.accuracy || 0);
   offCount = off ? offCount + 1 : 0;
-  if (offCount >= 4 && Date.now() - plannedAt > 15000) planRoute();
+  if (offCount >= 3 && Date.now() - plannedAt > 8000 && !planning) {
+    rerouting = true;
+    toast('Wrong turn: finding a new route');
+    planRoute();
+  }
 }
 
 $('go').onclick = () => {
@@ -1260,6 +1399,7 @@ $('go').onclick = () => {
   goWhenReady = false;
   remember(navigating ? destination : null);
   if (navigating) addRecent(destination);
+  showRouteOnMap();
   $('go').textContent = navigating ? 'Stop directions' : 'Start directions';
   if (navigating) {
     headingUp = true;
@@ -1269,9 +1409,20 @@ $('go').onclick = () => {
   }
   update();
   if (navigating && map && fix) {
-    map.jumpTo({ center: [fix.lon, fix.lat], zoom: MAP_ZOOMS[navScale()], pitch: 45, bearing: fix.heading ?? 0 });
+    flyIn();
   } else levelMap();
 };
+
+// Start from high above and swoop down behind the arrow.
+let flyingUntil = 0;
+function flyIn() {
+  const target = MAP_ZOOMS[navScale()], center = [fix.lon, fix.lat];
+  // Before there is a direction of travel, face the way the route leaves.
+  const bearing = fix.heading ?? metresBetween(route.points[0], route.points.find(p => p.at > 30) || route.points[route.points.length - 1]).bearing;
+  flyingUntil = Date.now() + 2800;          // following the arrow would cut the flight short
+  map.jumpTo({ center, zoom: target - 4, pitch: 0, bearing: 0 });
+  map.flyTo({ center, zoom: target, pitch: 60, bearing, duration: 2800, essential: true });
+}
 
 // Direction zoom: one choice sets the display (SCALES index) and the phone map.
 const MAP_ZOOMS = [19, 18, 17, 16];
@@ -1295,6 +1446,7 @@ $('lineWidth').onchange = () => {
 };
 
 function levelMap() {
+  flyingUntil = 0;
   map?.jumpTo({ pitch: 0, bearing: 0 });
 }
 
@@ -1409,6 +1561,48 @@ function showRecent() {
 $('query').addEventListener('focus', showRecent);
 $('query').addEventListener('input', showRecent);
 
+// ---------- Home ----------
+
+// Kept only on this phone: the page itself is public.
+function homePlace() {
+  try { return JSON.parse(localStorage.getItem('home')); } catch (e) { return null; }
+}
+
+function showHome() {
+  const home = homePlace();
+  $('homeText').textContent = home ? 'Saved: ' + home.label : 'Not set. Choose the place on the map or in search, then tap Set as home.';
+  $('homeClear').hidden = !home;
+}
+
+function setHome({ lat, lon, name }) {
+  const label = !name || /^(Pasted place|Pin on map)$/.test(name) ? lat.toFixed(5) + ', ' + lon.toFixed(5) : name;
+  localStorage.setItem('home', JSON.stringify({ lat, lon, label }));
+  showHome();
+  toast('Home saved.');
+}
+
+$('setHome').onclick = () => { if (destination) setHome({ ...destination, name: $('saveName').value.trim() || destination.name }); };
+$('homeHere').onclick = () => {
+  if (fix && !typedPlace && watchId != null) setHome(fix);
+  else { startGps(); toast('Waiting for GPS. Tap again once your arrow shows.'); }
+};
+$('homeClear').onclick = () => { localStorage.removeItem('home'); showHome(); };
+
+$('home').onclick = () => {
+  keepAwake();
+  startCompass();
+  const home = homePlace();
+  if (!home) {
+    toast('No home yet. Search it, then tap Set as home.');
+    $('query').focus();
+    return;
+  }
+  $('results').textContent = '';
+  chooseDestination({ lat: home.lat, lon: home.lon, name: 'Home' });
+  goWhenReady = true;
+};
+showHome();
+
 // ---------- Paste and go ----------
 
 let goWhenReady = false;                    // start directions as soon as the route is found
@@ -1441,10 +1635,38 @@ $('pasteGo').onclick = async () => {
   $('query').value = words.trim();
   if (words.trim()) $('searchForm').requestSubmit();
   else {
+    peekUntil = Date.now() + 20000;
+    showHud();
     $('query').focus();
     toast('Press and hold the search box, then tap Paste.');
   }
 };
+
+// ---------- Driving panel ----------
+
+let guide = null;                           // what the panel shows, set by followRoute
+let peekUntil = 0;                          // the search box is wanted until then
+let hudShown = '';
+
+function showHud() {
+  const on = navigating && !!route && !!guide && Date.now() > peekUntil && !$('results').childElementCount;
+  document.body.classList.toggle('driving', on);
+  $('hud').hidden = !on;
+  if (!on) { hudShown = ''; return; }
+  const kmh = String(Math.round((fix?.speed || 0) * 3.6));
+  const lines = [niceDistance(guide.distance), guide.turn, guide.eta + ' \u00b7 ' + niceDistance(guide.left) + ' left'];
+  const key = [...lines, kmh, turnAhead?.modifier, turnAhead?.type].join('|');
+  if (key === hudShown) return;             // nothing to repaint
+  hudShown = key;
+  [$('hudDist').textContent, $('hudTurn').textContent, $('hudTrip').textContent] = lines;
+  $('hudKmh').textContent = kmh;
+  const g = $('hudArrow').getContext('2d');
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, 96, 96);
+  g.scale(3, 3);
+  g.strokeStyle = g.fillStyle = '#5ab0ff';
+  arrowShape(g, turnAhead?.type, turnAhead?.modifier);
+}
 
 // ---------- Controls ----------
 
@@ -1485,6 +1707,22 @@ async function keepAwake() {
   try { await navigator.bluetooth?.setScreenDimEnabled?.(true); } catch (e) { /* Bluefy only */ }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && (watchId != null || channel)) keepAwake(); });
+// How many phone pixels one display pixel takes up, for the label's size.
+new ResizeObserver(() => {
+  const c = $('screen');
+  if (c.clientWidth) $('view').style.setProperty('--u', c.clientWidth / c.width + 'px');
+}).observe($('screen'));
+
+// ---------- Black screen ----------
+
+// A locked iPhone stops the page, so this blacks the screen out instead.
+let tapped = 0;
+$('sleep').onclick = () => { keepAwake(); $('dark').hidden = false; };
+$('dark').onclick = () => {
+  if (Date.now() - tapped < 500) $('dark').hidden = true;
+  tapped = Date.now();
+};
+
 // ---------- Tabs, location button and messages ----------
 
 for (const tab of document.querySelectorAll('nav button')) {
