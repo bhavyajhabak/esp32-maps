@@ -47,6 +47,8 @@
     <button id="go" disabled>Start directions</button>
     <button id="clear">Clear</button>
   </div>
+  <div class="row"><label for="navZoom">Direction zoom</label>
+    <select id="navZoom"><option value="0">Very close</option><option value="1">Close</option><option value="2">Medium</option><option value="3">Far</option></select></div>
   <p id="navState">Search a place, or tap the map, to choose where to go.</p>
   <div class="row"><button id="zoomOut">Zoom out</button><button id="zoomIn">Zoom in</button></div>
   <div class="row"><button id="rotate">Heading up</button><button id="invert">Invert</button><button id="flip">Turn screen over</button></div>
@@ -55,6 +57,7 @@
   <div class="row"><input id="place" type="text" placeholder="Test: latitude, longitude"><button id="usePlace">Show</button></div>
   <p id="bleState">Bluetooth: not connected</p>
   <p id="gpsState">GPS: off</p>
+  <p id="timing">Display update: not measured yet</p>
   <p id="mapState">Map: waiting for a location</p>
   <p>Keep this page open with the screen on. Map: <a href="https://openfreemap.org">OpenFreeMap</a> © OpenMapTiles, data © OpenStreetMap contributors. Search: Nominatim. Routes: OSRM on routing.openstreetmap.de. Your search words, start and destination are sent to those services.</p>
 </main>
@@ -63,14 +66,14 @@
 const SERVICE = '7b1e0001-5c1a-4d2e-9f3a-6a2b1c0d9e10';
 const DATA = '7b1e0002-5c1a-4d2e-9f3a-6a2b1c0d9e10';
 let W = 64, H = 128;                        // swapped in landscape
-const Z = 14, CHUNK = 160;
-const SCALES = [1, 2, 4, 8, 16];            // metres per pixel
+const Z = 14, CHUNK = 172;
+const SCALES = [0.5, 1, 2, 4, 8, 16];            // metres per pixel
 const $ = id => document.getElementById(id);
 const canvas = $('screen');
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
 let fix = null;                             // {lat, lon, heading, speed}
-let scaleIndex = 2,headingUp = false, inverted = false;
+let scaleIndex = 3, headingUp = false, inverted = false;
 let frame = null, roadName = '';
 // Display rotation: 0 or 2 is landscape, 1 or 3 portrait.
 let rotation = Number(localStorage.getItem('rotation') ?? 1), rotationSent = false;
@@ -431,13 +434,60 @@ function packFrame() {
   return out;
 }
 
+// GPS reports about once a second. While moving, work out where you are by now.
+const LEAD = 150;                           // ms it takes to reach the display
+let shown = null, blend = { lat: 0, lon: 0, at: 0 };
+
+function predicting() {
+  return watchId != null && fix != null && fix.course != null && fix.speed > MOVING;
+}
+
+function ahead() {
+  if (!predicting()) return fix;
+  // Held after 1.5 s, so a lost signal does not send the arrow drifting away.
+  const age = Math.min(1.5, Math.max(0, (Date.now() + LEAD - fix.at) / 1000));
+  const metres = fix.speed * age;
+  // On a route, follow it round the corners.
+  if (navigating && route) {
+    const here = positionOnRoute();
+    if (here.distance < 25) {
+      const point = along => {
+        let i = route.points.findIndex((p, n) => n > 0 && p.at >= along && p.at > route.points[n - 1].at);
+        if (i < 0) i = route.points.length - 1;
+        const a = route.points[i - 1], b = route.points[i];
+        const t = Math.max(0, Math.min(1, (along - a.at) / (b.at - a.at || 1)));
+        return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t, heading: metresBetween(a, b).bearing };
+      };
+      // Only if you are travelling the same way as the route.
+      if (Math.abs((point(here.along + 1).heading - fix.course + 540) % 360 - 180) < 60)
+        return { ...fix, ...point(here.along + metres) };
+    }
+  }
+  const course = fix.course * Math.PI / 180;
+  return { ...fix,
+    lat: fix.lat + metres * Math.cos(course) / 111320,
+    lon: fix.lon + metres * Math.sin(course) / (111320 * Math.cos(fix.lat * Math.PI / 180)) };
+}
+
+// Ease out any difference left by a new reading, so the arrow does not jump.
+function view() {
+  const p = ahead();
+  const k = predicting() ? Math.max(0, 1 - (Date.now() - blend.at) / 500) : 0;
+  return { ...p, lat: p.lat + blend.lat * k, lon: p.lon + blend.lon * k };
+}
+
 function update() {
   if (!fix) return;
   followRoute();
-  showMeOnMap();
-  render();
+  const real = fix;
+  fix = view();
+  shown = fix;
+  try { showMeOnMap(); render(); }
+  finally { fix = real; }
   send();
 }
+
+setInterval(() => { if (predicting() && Date.now() - fix.at < 2500) update(); }, 200);
 
 // ---------- Bluetooth ----------
 
@@ -473,6 +523,7 @@ async function send() {
       if (!rotationSent) {
         await write(Uint8Array.of(4, rotation));
         rotationSent = true;
+        await new Promise(done => setTimeout(done, 100));
         lastSent = '';                       // the display needs the picture again
       }
       if (contrast != null) {
@@ -483,7 +534,7 @@ async function send() {
       if (fix) await write(statusPacket(), true);
       const key = frame ? frame.join() : '';
       if (key && key !== lastSent) {
-        const data = frame;
+        const data = frame, began = Date.now();
         frameId = (frameId + 1) & 255;
         for (let at = 0; at < data.length; at += CHUNK) {
           const part = data.subarray(at, at + CHUNK);
@@ -494,6 +545,8 @@ async function send() {
           await write(packet, at + CHUNK < data.length);
         }
         lastSent = key;
+        $('timing').textContent = 'Display update ' + (Date.now() - began) + ' ms' +
+          (watchId != null && fix?.at ? ' \u00b7 GPS age ' + Math.max(0, began - fix.at) + ' ms' : '');
       }
     } while (sendAgain && channel);
   } catch (e) {
@@ -581,7 +634,7 @@ function metresBetween(a, b) {
   return { distance: Math.hypot(north, east), bearing: (Math.atan2(east, north) * 180 / Math.PI + 360) % 360 };
 }
 
-function onPosition({ coords }) {
+function onPosition({ coords, timestamp }) {
   const next = { lat: coords.latitude, lon: coords.longitude, speed: coords.speed || 0, heading: fix ? fix.heading : null };
   // Direction is only meaningful while moving.
   if (coords.heading != null && !Number.isNaN(coords.heading) && next.speed > 0.7) next.heading = coords.heading;
@@ -592,8 +645,17 @@ function onPosition({ coords }) {
     previous = next;
   }
   if (compass != null && next.speed <= MOVING) next.heading = compass;
+  // Some browsers give odd timestamps; fall back to the time of arrival.
+  next.at = Math.abs(Date.now() - timestamp) < 5000 ? timestamp : Date.now();
+  next.speed = coords.speed > 0 ? coords.speed : 0;
+  next.course = coords.heading >= 0 && next.speed > MOVING ? coords.heading : null;
   fix = next;
   fix.accuracy = coords.accuracy;
+  blend.at = 0;
+  if (shown && predicting()) {
+    const p = ahead();
+    if (metresBetween(shown, p).distance < 30) blend = { lat: shown.lat - p.lat, lon: shown.lon - p.lon, at: Date.now() };
+  }
   typedPlace = false;
   if (destination && !route) planRoute();
   else checkOffRoute();
@@ -624,7 +686,12 @@ $('gps').onclick = () => {
 };
 
 // While the phone is still, keep telling the ESP32 the position is current.
-setInterval(() => { if (watchId != null && fix) update(); }, 3000);
+let beats = 0;
+setInterval(() => {
+  if (++beats % 4 === 0) lastSent = '';         // resend now and then, in case one was lost
+  if (watchId != null && fix) update();
+  else send();
+}, 3000);
 
 $('usePlace').onclick = () => {
   const parts = $('place').value.split(',').map(s => parseFloat(s));
@@ -679,7 +746,7 @@ function showMeOnMap() {
   }
   meMarker.setRotation(fix.heading || 0);
   meMarker.setLngLat([fix.lon, fix.lat]);
-  if (navigating) map.easeTo({ center: [fix.lon, fix.lat], bearing: fix.heading ?? map.getBearing(), duration: 250 });
+  if (navigating) map.easeTo({ center: [fix.lon, fix.lat], bearing: fix.heading ?? map.getBearing(), duration: 200, easing: x => x });
 }
 
 try {
@@ -930,13 +997,25 @@ $('go').onclick = () => {
     headingUp = true;
     $('rotate').classList.add('on');
     if (!typedPlace) startGps();
-    scaleIndex = 1;                        // close view on the display
+    scaleIndex = navScale();
   }
   update();
   if (navigating && map && fix) {
-    map.jumpTo({ center: [fix.lon, fix.lat], zoom: 17.5, pitch: 45, bearing: fix.heading ?? 0 });
+    map.jumpTo({ center: [fix.lon, fix.lat], zoom: MAP_ZOOMS[navScale()], pitch: 45, bearing: fix.heading ?? 0 });
     $('map').scrollIntoView({ behavior: 'smooth', block: 'center' });
   } else levelMap();
+};
+
+// Direction zoom: one choice sets the display (SCALES index) and the phone map.
+const MAP_ZOOMS = [19, 18, 17, 16];
+const navScale = () => Number($('navZoom').value);
+$('navZoom').value = ['0', '1', '2', '3'].includes(localStorage.getItem('navZoom')) ? localStorage.getItem('navZoom') : '1';
+$('navZoom').onchange = () => {
+  localStorage.setItem('navZoom', $('navZoom').value);
+  if (!navigating) return;
+  scaleIndex = navScale();
+  map?.jumpTo({ zoom: MAP_ZOOMS[navScale()] });
+  update();
 };
 
 function levelMap() {
