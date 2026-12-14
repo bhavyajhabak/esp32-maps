@@ -537,6 +537,7 @@ for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
 
 // A mouse, for trying it on a computer.
 canvas.addEventListener('mousedown', e => { held = spot(e); });
+for (const type of ['touchstart', 'mousedown']) canvas.addEventListener(type, () => wakeScreen(), { passive: true });
 window.addEventListener('mousemove', e => { if (e.buttons === 1) dragTo(spot(e)); });
 window.addEventListener('mouseup', () => { held = null; });
 
@@ -903,6 +904,9 @@ setInterval(() => { if (predicting() && Date.now() - fix.at < 2500) update(); },
 
 let device = null, channel = null;
 let sending = false, sendAgain = false, frameId = 0, lastSent = '', contrast = null;
+// The display plays an animation after a minute without directions; a tap ends it.
+let toldDirections = null, wakeWanted = false;
+function wakeScreen() { wakeWanted = true; send(); }
 
 async function write(bytes, quick) {
   if (quick && channel.writeValueWithoutResponse) await channel.writeValueWithoutResponse(bytes);
@@ -941,6 +945,15 @@ async function send() {
         contrast = null;
         await write(Uint8Array.of(3, value));
       }
+      if (navigating !== toldDirections) {
+        const on = navigating;
+        await write(Uint8Array.of(5, on ? 1 : 0));
+        toldDirections = on;
+      }
+      if (wakeWanted) {
+        wakeWanted = false;
+        await write(Uint8Array.of(6, 1));
+      }
       if (fix) await write(statusPacket(), true);
       const key = frame ? frame.join() : '';
       if (key && key !== lastSent) {
@@ -976,6 +989,7 @@ async function openChannel() {
   } catch (e) { /* no buttons */ }
   lastSent = '';
   rotationSent = false;
+  toldDirections = null;
   $('bleState').textContent = 'Bluetooth: connected to ' + (device.name || 'ESP32');
   $('connect').classList.add('on');
   send();
@@ -1961,7 +1975,10 @@ $('dark').onclick = () => {
 // ---------- Tabs, location button and messages ----------
 
 for (const tab of document.querySelectorAll('nav button')) {
-  tab.onclick = () => { document.body.dataset.tab = tab.dataset.tab; };
+  tab.onclick = () => {
+    document.body.dataset.tab = tab.dataset.tab;
+    if (tab.dataset.tab === 'display') wakeScreen();
+  };
 }
 
 // Keeps the map's own buttons above the directions card.
