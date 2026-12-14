@@ -1130,7 +1130,15 @@ function showRouteOnMap() {
 // Which way the arrow points. Stopped, it is where the compass says the phone
 // faces; moving, the way you are travelling. With neither, the way the route
 // leaves. The compass turns only the arrow, never the map in a vehicle.
+// Once there has been an arrow it stays one: in a pocket it keeps the last way.
+var lastWay = null;
 function facing() {
+  const way = liveWay();
+  if (way != null) lastWay = way;
+  return lastWay;
+}
+
+function liveWay() {
   if (facingWay != null && fix.speed <= MOVING) return facingWay;
   if (fix.heading != null) return fix.heading;
   if (navigating && route) {
