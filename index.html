@@ -242,8 +242,26 @@
   <div class="group">
     <div class="item"><span id="tripText">Today: 0.0 km</span><button id="tripReset" type="button">Reset</button></div>
   </div>
+  <h2>Drive score</h2>
+  <div class="group">
+    <p class="note" id="scoreText">No ride scored yet</p>
+    <p class="note">Worked out from GPS: hard braking, hard pulling away and sharp corners cost points.</p>
+  </div>
+  <h2>Road hunter</h2>
+  <div class="group">
+    <p class="note" id="huntText">Nothing explored yet</p>
+    <div class="item"><span>Kept only on this phone</span><button id="huntClear" type="button">Clear</button></div>
+  </div>
+  <h2>Black box</h2>
+  <div class="group">
+    <p class="note">Saves speed and location around a very hard stop. No video, not legal proof, and only while this page is open.</p>
+    <div id="boxList"></div>
+    <div class="item"><button id="boxSave" type="button">Save last 45 s</button><button id="boxClear" type="button">Clear all</button></div>
+  </div>
   <h2>Screen</h2>
   <div class="group">
+    <div class="item"><label for="race">Retro racing view</label>
+      <select id="race"><option value="0">Off</option><option value="1">On</option></select></div>
     <div class="item"><label for="bright">Brightness</label><input id="bright" type="range" min="0" max="255" value="200"></div>
   </div>
   <h2>Test without GPS</h2>
@@ -553,6 +571,7 @@ function onButton(code) {
 }
 
 function render() {
+  if (racing) { drawRace(); return; }
   const me = fix;
   if (panned()) fix = { ...me,
     lat: me.lat + pan.north / 111320,
@@ -567,9 +586,7 @@ function drawMap(me) {
   const angle = rotate ? -fix.heading * Math.PI / 180 : 0;
   // The panel has a 16-pixel yellow strip, kept for words. The map is drawn only
   // in the blue part: under the strip (or over it) sideways, beside it upright.
-  const wide = W > H, turnedOver = rotation === 0 ? false : rotation === 2 || rotation === 3;
-  const left = !wide && !turnedOver ? 16 : 0, width = wide ? W : W - 16;
-  const top = wide && !turnedOver ? 16 : 0, tall = wide ? H - 16 : H;
+  const { wide, turnedOver, left, width, top, tall } = blueArea();
   const cx = left + width / 2, cy = top + (rotate ? Math.round(tall * 0.69) : tall / 2);  const list = visibleTiles(mpp);
   const size = tileMetres(fix.lat) / mpp;   // one tile in screen pixels
   const cos = Math.cos(angle), sin = Math.sin(angle);
@@ -674,11 +691,24 @@ function drawMap(me) {
   }
 
   if (navigating && turnAhead && turnAhead.distance <= 300) drawArrow(turnAhead, left + width, wide ? base : base - 8);
+  drawForce(left, top);
+  finishPicture(list, '   \u00b7   scale bar ' + 20 * mpp + ' m');
+}
+
+function blueArea() {
+  const wide = W > H, turnedOver = rotation === 0 ? false : rotation === 2 || rotation === 3;
+  return { wide, turnedOver, left: !wide && !turnedOver ? 16 : 0, width: wide ? W : W - 16,
+    top: wide && !turnedOver ? 16 : 0, tall: wide ? H - 16 : H };
+}
+
+// The words, and then the picture as the display gets it.
+function finishPicture(list, after) {
+  const { wide, turnedOver, width, tall } = blueArea();
   // Last of all, nothing of the picture is left in the yellow strip.
   ctx.fillStyle = '#000';
   if (wide) ctx.fillRect(0, turnedOver ? tall : 0, W, 16);
   else ctx.fillRect(turnedOver ? width : 0, 0, 16, H);
-  roadName = navText || nearestRoad(list);
+  roadName = noticeText() || navText || nearestRoad(list);
   // Sideways, both lines of the directions share the yellow strip. Upright, the
   // time and distance have the strip and the turn goes in the blue column.
   const [first = '', turnText = ''] = roadName.split('\n');
@@ -693,7 +723,7 @@ function drawMap(me) {
   turnBox.style.setProperty('--size', Math.min(9, 72 / Math.max(1, ...lines.map(l => l.length))).toFixed(1));
   turnBox.style.left = !turnedOver ? 'calc(8px + var(--u, 2.6px) * 16)' : '8px';
   $('overlay').className = wide ? (turnedOver ? 'low' : '') : (turnedOver ? 'side right' : 'side');
-  $('road').textContent = (roadName.replace(/\n/g, ' \u00b7 ') || '—') + '   ·   scale bar ' + 20 * mpp + ' m';
+  $('road').textContent = (roadName.replace(/\n/g, ' \u00b7 ') || '—') + after;
   frame = packFrame();
 }
 
@@ -1148,6 +1178,8 @@ function onPosition({ coords, timestamp }) {
     if (metresBetween(shown, p).distance < 30) blend = { lat: shown.lat - p.lat, lon: shown.lon - p.lon, at: Date.now() };
   }
   typedPlace = false;
+  sense(coords);
+  hunt();
   countTrip();
   if (destination && !route) planRoute();
   else checkOffRoute();
@@ -1604,6 +1636,7 @@ function followRoute() {
   if (left < 30 && here.distance < 60) {
     navigating = false;
     navText = 'Arrived';
+    endRide(11000);                          // after the arrival dance
     remember(null);
     levelMap();
     $('go').textContent = 'Start directions';
@@ -1640,6 +1673,7 @@ $('go').onclick = () => {
   keepAwake();
   startCompass();
   navigating = !navigating;
+  if (!navigating) endRide(0);
   doneFor = null;
   navText = '';
   goWhenReady = false;
@@ -1915,6 +1949,355 @@ function showHud() {
   g.scale(3, 3);
   g.strokeStyle = g.fillStyle = '#fff';
   arrowShape(g, turnAhead?.type, turnAhead?.modifier);
+}
+
+// ---------- Messages on the little screen ----------
+
+let notices = [];                          // {text, after, until}, shown one at a time
+
+// Held back while directions are on, so a message never covers a turn.
+function say(text, delay = 0) {
+  notices = notices.filter(n => n.text.slice(0, 5) !== text.slice(0, 5));   // the newest of a kind
+  notices.push({ text, after: Date.now() + delay, until: 0 });
+}
+
+function noticeText() {
+  const now = Date.now();
+  notices = notices.filter(n => !n.until || now < n.until);
+  if (navigating) return '';
+  let showing = notices.find(n => n.until);
+  if (!showing) {
+    showing = notices.find(n => now >= n.after);
+    if (!showing) return '';
+    showing.until = now + 8000;
+    wakeWanted = true;                       // ends the idle animation
+  }
+  return showing.text.startsWith('NEW ROAD') ? 'NEW ROAD! ' + (hunted.metres / 1000).toFixed(1) + ' km' : showing.text;
+}
+
+const stored = (key, otherwise) => { try { return JSON.parse(localStorage.getItem(key)) ?? otherwise; } catch (e) { return otherwise; } };
+function store(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch (e) { toast('Phone storage is full. Clear the black box or road hunter.'); }
+}
+
+// ---------- How hard you are braking and cornering, from GPS ----------
+
+let motion = { long: 0, lat: 0, at: 0 }, sensed = null;
+
+function sense(coords) {
+  if (coords.speed == null || coords.speed < 0 || coords.accuracy > 30) { sensed = null; return; }
+  const now = { speed: coords.speed, course: coords.heading >= 0 ? coords.heading : null, at: fix.at };
+  const before = sensed;
+  sensed = now;
+  record(now.speed);
+  if (!before) return;
+  const seconds = (now.at - before.at) / 1000;
+  if (seconds < 0.4 || seconds > 3) return;
+  const long = (now.speed - before.speed) / seconds;
+  // GPS direction wanders when slow, so corners count only at some speed.
+  const lat = now.course != null && before.course != null && Math.min(now.speed, before.speed) > 5
+    ? now.speed * turnBetween(before.course, now.course) * Math.PI / 180 / seconds : 0;
+  motion = { long, lat, at: Date.now() };
+  scoreRide(now.speed, long, lat, seconds);
+  if (long <= -7 && before.speed >= 6) crashed();
+}
+
+// A dot in a ring: it swings the way your body is pushed.
+function drawForce(left, top) {
+  if (Date.now() - motion.at > 2500 || Math.hypot(motion.long, motion.lat) < 1) return;
+  const push = v => Math.max(-5, Math.min(5, v * 1.2));
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(left + 8, top + 8, 8, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(left + 8, top + 8, 6.5, 0, 7); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(Math.round(left + 7 - push(motion.lat)), Math.round(top + 7 - push(motion.long)), 3, 3);
+}
+
+// ---------- Drive score ----------
+
+let ride = null;
+
+function scoreRide(speed, long, lat, seconds) {
+  const now = Date.now();
+  if (speed > MOVING) {
+    ride = ride || { score: 100, metres: 0, moved: now, cost: 0, hard: 0, sharp: 0, quiet: 0 };
+    ride.moved = now;
+    ride.metres += speed * seconds;
+  }
+  if (!ride || now < ride.quiet) return;
+  const cost = long < -3 ? 5 : Math.abs(lat) > 3.5 ? 4 : long > 2.5 ? 3 : 0;
+  if (!cost) return;
+  ride.score = Math.max(0, ride.score - cost);
+  ride.quiet = now + 4000;                  // one bad moment counts once
+  if (cost === 4) ride.sharp++; else ride.hard++;
+}
+
+function endRide(delay) {
+  const done = ride;
+  ride = null;
+  if (!done || done.metres < 300) return;    // too short to mean anything
+  const last = { score: done.score, km: done.metres / 1000, hard: done.hard, sharp: done.sharp, at: Date.now() };
+  store('score', { last, best: Math.max(last.score, stored('score', {}).best || 0) });
+  for (const n of notices) n.after = Math.max(n.after, Date.now() + delay);   // wait for the dance
+  say('SCORE ' + last.score + '/100', delay);
+  showScore();
+}
+
+function showScore() {
+  const { last, best } = stored('score', {});
+  if (!last) return;
+  $('scoreText').textContent = 'Last ride: ' + last.score + '/100 over ' + last.km.toFixed(1) + ' km (' +
+    last.hard + ' hard brake or pull, ' + last.sharp + ' sharp corner). Best: ' + best;
+}
+showScore();
+setInterval(() => { if (ride && Date.now() - ride.moved > 180000) endRide(0); }, 5000);
+
+// ---------- Road hunter ----------
+
+// The city is cut into squares about 50 metres across; a new square is new road.
+let hunted = stored('hunt', { cells: '', metres: 0 });
+let cells = new Set(hunted.cells ? hunted.cells.split(' ') : []);
+let huntFrom = null, fresh = 0, known = 0, huntStored = 0, huntSaid = 0;
+
+function hunt() {
+  if (typedPlace || fix.accuracy > 30 || fix.speed <= MOVING) return;
+  const cell = Math.round(fix.lat * 2222) + ',' + Math.round(fix.lon * 2112);
+  const step = huntFrom ? metresBetween(huntFrom, fix).distance : 0;
+  if (huntFrom && huntFrom.cell === cell) return;
+  huntFrom = { lat: fix.lat, lon: fix.lon, cell };
+  if (cells.has(cell)) { fresh = 0; known++; return; }
+  cells.add(cell);
+  if (step < 200) hunted.metres += step;
+  // Three new squares in a row: really a new road, not GPS wobble.
+  if (++fresh === 3 && Date.now() - huntSaid > 120000) {
+    huntSaid = Date.now();
+    say('NEW ROAD! ' + (hunted.metres / 1000).toFixed(1) + ' km');
+  }
+  if (Date.now() - huntStored > 5000) saveHunt();
+  showHunt();
+}
+
+function saveHunt() {
+  huntStored = Date.now();
+  hunted.cells = [...cells].join(' ');
+  store('hunt', hunted);
+}
+
+function showHunt() {
+  $('huntText').textContent = cells.size ? (hunted.metres / 1000).toFixed(1) + ' km of new road explored' : 'Nothing explored yet';
+}
+showHunt();
+document.addEventListener('visibilitychange', () => { if (document.hidden && cells.size) saveHunt(); });
+$('huntClear').onclick = () => {
+  if (!confirm('Forget every road you have explored?')) return;
+  hunted = { cells: '', metres: 0 };
+  cells = new Set();
+  huntFrom = null;
+  localStorage.removeItem('hunt');
+  showHunt();
+};
+
+// ---------- Black box ----------
+
+let tape = [], crashTimer = 0;
+
+// The last 45 seconds are kept in memory only, until something is saved.
+function record(speed) {
+  tape.push({ t: fix.at, lat: +fix.lat.toFixed(6), lon: +fix.lon.toFixed(6), kmh: Math.round(speed * 3.6) });
+  while (tape.length && fix.at - tape[0].t > 45000) tape.shift();
+}
+
+function crashed() {
+  if (crashTimer) return;
+  const at = Date.now();
+  toast('Very hard stop: saving it to the black box.');
+  crashTimer = setTimeout(() => { crashTimer = 0; keepTape('Hard stop', at); }, 15000);   // and what came after
+}
+
+function keepTape(reason, at) {
+  if (!tape.length) { toast('Nothing to save yet. Turn GPS on first.'); return; }
+  store('blackbox', [{ at, reason, samples: tape.slice() }, ...stored('blackbox', [])].slice(0, 10));
+  say('BLACK BOX SAVED');
+  showBox();
+}
+
+function boxText({ at, reason, samples }) {
+  return reason + ', ' + new Date(at).toLocaleString() + '\ntime, latitude, longitude, km/h\n' +
+    samples.map(p => new Date(p.t).toLocaleTimeString() + ', ' + p.lat + ', ' + p.lon + ', ' + p.kmh).join('\n');
+}
+
+async function sendBox(event) {
+  const text = boxText(event);
+  try { await navigator.share({ title: 'Black box', text }); return; } catch (e) { if (e?.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast('Copied. Paste it into Notes or a message.'); }
+  catch (e) { toast('This browser would not share or copy it.'); }
+}
+
+function showBox() {
+  const events = stored('blackbox', []);
+  $('boxList').textContent = '';
+  for (const event of events) {
+    const row = document.createElement('div');
+    row.className = 'item';
+    const words = document.createElement('span');
+    words.textContent = event.reason + ', ' + new Date(event.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) +
+      ', up to ' + Math.max(...event.samples.map(p => p.kmh)) + ' km/h';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Share';
+    button.onclick = () => sendBox(event);
+    row.append(words, button);
+    $('boxList').append(row);
+  }
+  $('boxClear').hidden = !events.length;
+}
+showBox();
+$('boxSave').onclick = () => keepTape('Saved by you', Date.now());
+$('boxClear').onclick = () => {
+  if (!confirm('Delete every black box record?')) return;
+  localStorage.removeItem('blackbox');
+  showBox();
+};
+
+// ---------- Retro racing view ----------
+
+let racing = localStorage.getItem('race') === '1', rolled = 0, rolledAt = 0;
+$('race').value = racing ? '1' : '0';
+$('race').onchange = () => {
+  racing = $('race').value === '1';
+  localStorage.setItem('race', $('race').value);
+  update();
+  if (!fix) toast('Racing view shows once there is a location.');
+};
+
+// A camera behind and above the car, looking the way it is going.
+function drawRace() {
+  const { wide, left, width, top, tall } = blueArea();
+  const list = visibleTiles(SCALES[scaleIndex]);
+  const heading = fix.heading ?? 0, rad = Math.PI / 180;
+  const BACK = 18, HALF = 5, cx = left + width / 2;
+  const horizon = top + Math.round(tall * (wide ? 0.18 : 0.36)), floor = top + tall - 1;
+  const spread = width * 0.42 * BACK / HALF, drop = (floor - horizon - 7) * BACK;
+
+  const now = Date.now();
+  if (rolledAt && now - rolledAt < 1000) rolled += (fix.speed || 0) * (now - rolledAt) / 1000;
+  rolledAt = now;
+
+  // The route is followed if you are on it; otherwise the road runs straight.
+  let along = null;
+  if (navigating && route) {
+    const here = positionOnRoute();
+    if (here.distance < Math.max(25, Math.min(40, fix.accuracy || 0))) along = here.along;
+  }
+  const travelled = along ?? rolled;
+  // A place this many metres up the road: how far ahead, how far right, and which way it runs.
+  const roadAt = d => {
+    if (along == null) return { ahead: d, right: 0, way: 0 };
+    // Corners are rounded off, so the two edges of the road do not cross there.
+    const [a, p, b] = [-7, 0, 7].map(by => pointAlong(Math.max(0.1, Math.min(route.length, along + d + by))));
+    const to = metresBetween(fix, { lat: (a.lat + 2 * p.lat + b.lat) / 4, lon: (a.lon + 2 * p.lon + b.lon) / 4 });
+    const turn = (to.bearing - heading) * rad, run = metresBetween(a, b);
+    const way = run.distance > 1 ? run.bearing : p.heading;
+    return { ahead: to.distance * Math.cos(turn), right: to.distance * Math.sin(turn), way: turnBetween(heading, way) * rad };
+  };
+  // Screen place of a point this far to the side of the road.
+  const put = (p, side) => {
+    const ahead = p.ahead - side * Math.sin(p.way), right = p.right + side * Math.cos(p.way);
+    const depth = ahead + BACK;
+    return depth < 6 ? null : { x: cx + right * spread / depth, y: horizon + drop / depth, depth };
+  };
+  const stroke = (a, b, thick = 1) => {
+    if (!a || !b) return;
+    ctx.lineWidth = thick;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  };
+
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(left, top, width, tall); ctx.clip();
+  ctx.strokeStyle = ctx.fillStyle = '#fff';
+  ctx.lineCap = 'butt';
+
+  // Horizon, with city blocks that slide round as you turn.
+  ctx.fillRect(left, horizon, width, 1);
+  const shift = Math.round(heading * 1.5) % 96;
+  for (let x = left - shift - 96; x < left + width + 96; x += 96)
+    for (const [at, w, h] of [[4, 7, 5], [14, 5, 8], [33, 9, 4], [56, 6, 7], [70, 11, 5]])
+      ctx.fillRect(x + at, horizon - (wide ? h - 1 : h * 2), w, wide ? h - 1 : h * 2);
+  if (!wide) for (const [x, y] of [[6, 8], [30, 20], [17, 33], [41, 6]]) ctx.fillRect(left + x, top + y, 1, 1);
+
+  // Road edges and the dashed middle line.
+  // Little beyond the next turn is drawn: it only tangles the far end.
+  const length = along == null ? 200 : Math.min(200, route.length - along, turnAhead ? turnAhead.distance + 40 : 200);
+  let last = null, lastAt = -BACK + 7, cornered = Infinity;
+  for (let d = lastAt; d <= length && d <= cornered + 35; d += d < 40 ? 2 : 4) {
+    const p = roadAt(d);
+    if (cornered === Infinity && Math.abs(p.way) > 1) cornered = d;
+    if (last) {
+      stroke(put(last, -HALF), put(p, -HALF), 1.5);
+      stroke(put(last, HALF), put(p, HALF), 1.5);
+      if ((((travelled + lastAt) % 12) + 12) % 12 < 6) stroke(put(last, 0), put(p, 0));
+    }
+    last = p;
+    lastAt = d;
+  }
+  // Posts beside the road, rushing past.
+  for (let d = (25 - travelled % 25) % 25; d < Math.min(150, length); d += 25)
+    for (const side of [-HALF - 3, HALF + 3]) {
+      const foot = put(roadAt(d), side);
+      if (foot) stroke(foot, { x: foot.x, y: foot.y - (floor - horizon) * 0.3 * BACK / foot.depth });
+    }
+  // A sign where you turn, on the side you are turning to.
+  if (along != null && turnAhead && turnAhead.distance < 170) {
+    const side = /left/.test(turnAhead.modifier || '') ? -HALF - 3 : HALF + 3;
+    const foot = put(roadAt(Math.max(0, turnAhead.distance - 3)), side);
+    if (foot) {
+      const size = Math.round(Math.max(9, Math.min(wide ? 19 : 22, 17 * 60 / foot.depth)));
+      const x = Math.max(left, Math.min(left + width - size, Math.round(foot.x - size / 2)));
+      const y = Math.max(top, Math.round(foot.y - size - 3));
+      ctx.fillRect(x + (size >> 1), y + size, 1, Math.max(0, Math.round(foot.y) - y - size));
+      ctx.fillStyle = '#000';
+      ctx.fillRect(x, y, size, size);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(size / 32, size / 32);
+      ctx.strokeStyle = ctx.fillStyle = '#fff';
+      arrowShape(ctx, turnAhead.type, turnAhead.modifier);
+      ctx.restore();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = ctx.fillStyle = '#fff';
+      ctx.strokeRect(x + 0.5, y + 0.5, size - 1, size - 1);
+    }
+  }
+  // The destination, as a flag once it is near.
+  if (along != null && route.length - along < 170) {
+    const foot = put(roadAt(route.length - along), 0);
+    if (foot) {
+      const h = Math.round(Math.max(7, Math.min(20, 500 / foot.depth)));
+      ctx.fillRect(Math.round(foot.x), Math.round(foot.y) - h, 1, h);
+      ctx.fillRect(Math.round(foot.x) + 1, Math.round(foot.y) - h, h >> 1, h >> 2);
+      ctx.fillRect(Math.round(foot.x) + 1 + (h >> 1), Math.round(foot.y) - h + (h >> 2), h >> 1, h >> 2);
+    }
+  }
+  // Your car, seen from behind. It leans out of a corner.
+  const lean = Date.now() - motion.at < 2500 ? Math.max(-3, Math.min(3, Math.round(motion.lat))) : 0;
+  const x = Math.round(cx), y = floor;
+  const box = (colour, bx, by, bw, bh) => { ctx.fillStyle = colour; ctx.fillRect(x + bx, y + by, bw, bh); };
+  box('#000', -11, -11, 23, 12);
+  box('#fff', -8, -2, 4, 3); box('#fff', 5, -2, 4, 3);        // wheels
+  box('#fff', -9, -6, 19, 4);                                 // body
+  box('#fff', -6 - lean, -10, 13, 4);                         // cabin
+  box('#000', -4 - lean, -9, 9, 3);                           // back window
+  box('#000', -8, -5, 3, 2); box('#000', 6, -5, 3, 2);        // tail lights
+  ctx.restore();
+
+  // The g-force dot keeps out of the way of a left-turn sign.
+  drawForce(along != null && turnAhead && /left/.test(turnAhead.modifier || '') ? left + width - 16 : left, top);
+  finishPicture(list, '   \u00b7   racing view');
 }
 
 // ---------- Controls ----------
