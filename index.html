@@ -754,10 +754,13 @@ function arrowShape(g, type, modifier) {
     g.beginPath(); g.arc(16, 16, 3, 0, 7); g.fill();
   } else if (type === 'roundabout' || type === 'rotary') {
     g.lineWidth = 3;
-    g.beginPath(); g.arc(14, 17, 7, 0, 7); g.stroke();
-    line([14, 30], [14, 24]);
-    line([19, 12], [23, 9]);
-    head(24, 8, 45);
+    g.beginPath(); g.arc(16, 17, 7, 0, 7); g.stroke();
+    const angle = { straight: 0, 'slight right': 45, right: 90, 'sharp right': 135, uturn: 155,
+      'slight left': -45, left: -90, 'sharp left': -135 }[modifier] ?? 0;
+    const a = angle * Math.PI / 180, out = r => [16 + Math.sin(a) * r, 17 - Math.cos(a) * r];
+    line([16, 30], [16, 24]);
+    line(out(7), out(10));
+    head(...out(10), angle);
   } else if (modifier === 'uturn') {
     g.beginPath(); g.moveTo(22, 29); g.lineTo(22, 13); g.arc(16, 13, 6, 0, Math.PI, true); g.lineTo(10, 19); g.stroke();
     head(10, 22, 180);
@@ -822,6 +825,28 @@ function predicting() {
   return watchId != null && fix != null && fix.course != null && fix.speed > MOVING;
 }
 
+// The place this far along the route, and which way the route runs there.
+function pointAlong(along) {
+  let i = route.points.findIndex((p, n) => n > 0 && p.at >= along && p.at > route.points[n - 1].at);
+  if (i < 0) i = route.points.length - 1;
+  const a = route.points[i - 1], b = route.points[i];
+  const t = Math.max(0, Math.min(1, (along - a.at) / (b.at - a.at || 1)));
+  return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t, heading: metresBetween(a, b).bearing };
+}
+
+// On a route, "up" is the way the route runs where you are. GPS has no direction
+// while you wait or crawl, and an old one can leave the map turned round, so that
+// a left turn looks like a right one.
+function routeWay(p) {
+  if (!navigating || !route) return null;
+  if (walking() && facingWay != null && fix.speed <= MOVING) return null;     // on foot the compass leads
+  const here = positionOnRoute(p);
+  if (here.distance >= Math.max(25, Math.min(40, fix.accuracy || 0))) return null;
+  const way = pointAlong(Math.max(0, Math.min(here.along, route.length - 12)) + 1).heading;
+  // Clearly driving some other way: show where you are really going.
+  return fix.course != null && fix.speed > MOVING && Math.abs(turnBetween(way, fix.course)) >= 60 ? null : way;
+}
+
 function ahead() {
   if (!predicting()) return fix;
   // Held after 1.5 s, so a lost signal does not send the arrow drifting away.
@@ -832,16 +857,9 @@ function ahead() {
     const here = positionOnRoute();
     // A phone in a pocket places you less exactly, so reach a little further.
     if (here.distance < Math.max(25, Math.min(40, fix.accuracy || 0))) {
-      const point = along => {
-        let i = route.points.findIndex((p, n) => n > 0 && p.at >= along && p.at > route.points[n - 1].at);
-        if (i < 0) i = route.points.length - 1;
-        const a = route.points[i - 1], b = route.points[i];
-        const t = Math.max(0, Math.min(1, (along - a.at) / (b.at - a.at || 1)));
-        return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t, heading: metresBetween(a, b).bearing };
-      };
       // Only if you are travelling the same way as the route.
-      if (Math.abs((point(here.along + 1).heading - fix.course + 540) % 360 - 180) < 60)
-        return { ...fix, ...point(here.along + metres) };
+      if (Math.abs(turnBetween(pointAlong(here.along + 1).heading, fix.course)) < 60)
+        return { ...fix, ...pointAlong(here.along + metres) };
     }
   }
   const course = fix.course * Math.PI / 180;
@@ -864,7 +882,7 @@ function steer(target) {
 function view() {
   const p = ahead();
   const k = predicting() ? Math.max(0, 1 - (Date.now() - blend.at) / 500) : 0;
-  return { ...p, heading: steer(p.heading), lat: p.lat + blend.lat * k, lon: p.lon + blend.lon * k };
+  return { ...p, heading: steer(routeWay(p) ?? p.heading), lat: p.lat + blend.lat * k, lon: p.lon + blend.lon * k };
 }
 
 function update() {
@@ -1449,6 +1467,18 @@ function chooseDestination(place) {
   }
 }
 
+// How you come out of a roundabout compared with how you went in, as a turn name.
+function exitWay(before, after) {
+  const at = ([lon, lat]) => ({ lat, lon });
+  // The direction over about 20 metres starting at the first point of the line.
+  const along = line => metresBetween(at(line[0]), at(line.find(p => metresBetween(at(line[0]), at(p)).distance >= 20) || line[line.length - 1])).bearing;
+  const angle = turnBetween((along([...before].reverse()) + 180) % 360, along(after));
+  if (Math.abs(angle) > 157) return 'uturn';
+  const size = ['straight', 'slight', '', 'sharp'][Math.round(Math.abs(angle) / 45)];
+  if (size === 'straight') return size;
+  return (size + (angle < 0 ? ' left' : ' right')).trim();
+}
+
 // The server's answer for one route, as points and turns.
 function readRoute(found) {
   const points = [], turns = [];
@@ -1461,6 +1491,12 @@ function readRoute(found) {
       points.push({ lat, lon, wx: worldX(lon), wy: worldY(lat), at: length });
     }
   }
+  const steps = found.legs[0].steps;
+  steps.forEach((step, i) => {
+    const type = step.maneuver.type;
+    if ((type === 'roundabout' || type === 'rotary') && steps[i - 1] && steps[i + 1])
+      turns[i].modifier = exitWay(steps[i - 1].geometry.coordinates, steps[i + 1].geometry.coordinates);
+  });
   return { points, turns, length, duration: found.duration };
 }
 
@@ -1533,12 +1569,12 @@ async function planRoute() {
 }
 
 // Where on the route is the nearest point to us?
-function positionOnRoute() {
-  const north = 111320, east = 111320 * Math.cos(fix.lat * Math.PI / 180);
+function positionOnRoute(of = fix) {
+  const north = 111320, east = 111320 * Math.cos(of.lat * Math.PI / 180);
   let best = { distance: Infinity, along: 0 };
   for (let i = 1; i < route.points.length; i++) {
     const a = route.points[i - 1], b = route.points[i];
-    const ax = (a.lon - fix.lon) * east, ay = (a.lat - fix.lat) * north;
+    const ax = (a.lon - of.lon) * east, ay = (a.lat - of.lat) * north;
     const dx = (b.lon - a.lon) * east, dy = (b.lat - a.lat) * north;
     const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
     const distance = Math.hypot(ax + dx * t, ay + dy * t);
