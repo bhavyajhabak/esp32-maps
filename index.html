@@ -96,6 +96,89 @@
   nav { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; display: flex; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
   nav button { flex: 1; height: var(--tabs); border: 0; border-radius: 0; background: none; color: var(--muted); }
   body[data-tab="map"] nav [data-tab="map"], body[data-tab="display"] nav [data-tab="display"], body[data-tab="settings"] nav [data-tab="settings"] { color: var(--accent); box-shadow: inset 0 3px var(--accent); }
+  /* ===== Dark map-app look ===== */
+  :root { color-scheme: dark; --bg: #000000; --card: #1c1c1e; --line: #313135; --text: #f2f2f2; --muted: #9aa0a6; --accent: #5e9bff; --good: #5ccb7a; --field: #2c2c2e; --banner: #0c5c36; --shadow: 0 2px 12px #000000aa; --tabs: 62px;
+    --i-search: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Ccircle%20cx%3D'11'%20cy%3D'11'%20r%3D'7'%2F%3E%3Cpath%20d%3D'M20%2020l-4-4'%2F%3E%3C%2Fsvg%3E");
+    --i-locate: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Ccircle%20cx%3D'12'%20cy%3D'12'%20r%3D'7'%2F%3E%3Ccircle%20cx%3D'12'%20cy%3D'12'%20r%3D'2.5'%20fill%3D'black'%2F%3E%3Cpath%20d%3D'M12%202v3M12%2019v3M2%2012h3M19%2012h3'%2F%3E%3C%2Fsvg%3E");
+    --i-moon: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Cpath%20d%3D'M20%2014.5A8.5%208.5%200%200%201%209.500%204a8.500%208.500%200%201%200%2010.500%2010.500z'%2F%3E%3C%2Fsvg%3E");
+    --i-map: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Cpath%20d%3D'M3%206l6-2%206%202%206-2v14l-6%202-6-2-6%202z'%2F%3E%3Cpath%20d%3D'M9%204v14M15%206v14'%2F%3E%3C%2Fsvg%3E");
+    --i-screen: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Crect%20x%3D'3'%20y%3D'5'%20width%3D'18'%20height%3D'13'%20rx%3D'2'%2F%3E%3Cpath%20d%3D'M8%2021h8'%2F%3E%3C%2Fsvg%3E");
+    --i-gear: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Cpath%20d%3D'M4%207h10M18%207h2M4%2017h2M10%2017h10'%2F%3E%3Ccircle%20cx%3D'16'%20cy%3D'7'%20r%3D'2'%2F%3E%3Ccircle%20cx%3D'8'%20cy%3D'17'%20r%3D'2'%2F%3E%3C%2Fsvg%3E");
+    --i-home: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Cpath%20d%3D'M4%2011l8-7%208%207v9h-5v-6h-6v6H4z'%2F%3E%3C%2Fsvg%3E");
+    --i-paste: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Cpath%20d%3D'M5%2012h13M13%206l6%206-6%206'%2F%3E%3C%2Fsvg%3E"); }
+  body { font-family: -apple-system, "SF Pro Text", Roboto, system-ui, sans-serif; }
+  button, input, select { border-color: var(--line); }
+  button.on { background: color-mix(in srgb, var(--accent) 14%, var(--card)); border-color: var(--accent); color: var(--accent); }
+  a { color: var(--accent); }
+  #map { background: #1b232b; }
+  .maplibregl-ctrl-zoom-in, .maplibregl-ctrl-zoom-out { display: none !important; }
+  .maplibregl-ctrl-group { border-radius: 50% !important; overflow: hidden; box-shadow: var(--shadow) !important; }
+
+  /* Search pill and quick buttons */
+  #top { left: 12px; right: 12px; }
+  #searchForm { align-items: center; padding: 4px 6px 4px 14px; border: 0; border-radius: 30px; box-shadow: var(--shadow); }
+  #searchForm::before, #searchForm button::before, #locate::before, #sleep::before, nav button::before, #home::before, #pasteGo::before { content: ''; flex: none; background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+  #searchForm::before { --icon: var(--i-search); width: 20px; height: 20px; color: var(--muted); }
+  #query { background: transparent; padding: 11px 6px; }
+  #searchForm button { display: grid; place-items: center; width: 42px; height: 42px; padding: 0; font-size: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; }
+  #searchForm button::before { --icon: var(--i-search); width: 20px; height: 20px; }
+  #chips { margin-top: 10px; gap: 6px; }
+  #chips button::before { flex: none; }
+  #mode { flex: 0 0 128px; }
+  #chips button { gap: 6px; padding: 7px 10px; font-size: 14px; font-weight: 500; border: 0; background: var(--card); color: var(--text); box-shadow: var(--shadow); }
+  #chips button.on { color: var(--good); }
+  #chips #home::before { display: block; --icon: var(--i-home); width: 16px; height: 16px; border-radius: 0; background: var(--accent); }
+  #chips #pasteGo { background: var(--accent); color: #fff; }
+  #chips #pasteGo::before { display: block; --icon: var(--i-paste); width: 16px; height: 16px; border-radius: 0; background: #fff; }
+  #results { border: 0; border-radius: 16px; box-shadow: var(--shadow); }
+  #results button { padding: 13px 16px; border-bottom: 1px solid var(--line); }
+
+  /* Round map buttons */
+  #locate, #sleep { display: grid; place-items: center; right: 12px; width: 48px; height: 48px; font-size: 0; border: 0; background: var(--card); box-shadow: var(--shadow); }
+  #locate { color: var(--accent); bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + var(--card-h) + 26px); }
+  #sleep { color: var(--muted); bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + var(--card-h) + 82px); }
+  #locate::before { --icon: var(--i-locate); width: 24px; height: 24px; }
+  #sleep::before { --icon: var(--i-moon); width: 22px; height: 22px; }
+
+  /* Bottom sheet */
+  #trip { left: 0; right: 0; bottom: calc(var(--tabs) + env(safe-area-inset-bottom)); padding: 8px 16px 14px; border: 0; border-radius: 22px 22px 0 0; box-shadow: 0 -2px 14px #00000026; }
+  #trip::before { content: ''; display: block; width: 38px; height: 5px; margin: 0 auto 10px; border-radius: 3px; background: var(--line); }
+  #navState { font-size: 17px; margin-bottom: 12px; }
+  #mode, #saveName { background: var(--field); border-color: transparent; border-radius: 22px; }
+  #save, #setHome { border-radius: 22px; background: var(--card); color: var(--accent); }
+  #go { background: var(--accent); border-color: var(--accent); border-radius: 24px; color: #fff; }
+  #go:disabled { background: var(--field); border-color: transparent; color: var(--muted); opacity: 1; }
+  #clear { flex: none; width: 46px; padding: 0; border: 0; border-radius: 50%; background: var(--field); }
+  #choices button { border-radius: 14px; }
+
+  /* Driving: green turn banner, speed bubble, arrival time */
+  #hud { background: var(--banner); color: #fff; border: 0; border-radius: 18px; box-shadow: var(--shadow); -webkit-backdrop-filter: none; backdrop-filter: none; padding: 12px 16px; }
+  #hudDist { font-size: 34px; font-weight: 700; }
+  #hudTurn { font-size: 19px; font-weight: 500; }
+  #hudTrip { color: #ffffffcc; }
+  #hudSpeed { position: fixed; left: 12px; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + var(--card-h) + 26px); width: 66px; height: 66px; min-width: 0; justify-content: center; border-radius: 50%; background: var(--card); color: var(--text); box-shadow: var(--shadow); }
+  #hudSpeed b { font-size: 24px; }
+  #hudSpeed small { font-size: 11px; line-height: 1; }
+  body.driving #navState { color: var(--good); font-size: 20px; font-weight: 700; text-align: center; }
+  body.driving #mode { display: none; }
+  body.driving #go { background: #d93025; border-color: #d93025; }
+  #toast { background: #202124ee; color: #fff; border-radius: 22px; }
+
+  /* Tab bar */
+  nav { background: var(--card); border-top: 1px solid var(--line); }
+  nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; }
+  nav button::before { width: 24px; height: 24px; }
+  nav [data-tab="map"] { --icon: var(--i-map); }
+  nav [data-tab="display"] { --icon: var(--i-screen); }
+  nav [data-tab="settings"] { --icon: var(--i-gear); }
+  body[data-tab="map"] nav [data-tab="map"], body[data-tab="display"] nav [data-tab="display"], body[data-tab="settings"] nav [data-tab="settings"] { color: var(--accent); box-shadow: none; }
+
+  /* Display and settings: grouped lists */
+  h1 { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; }
+  h2 { text-transform: none; letter-spacing: 0; font-size: 13px; margin-left: auto; }
+  .group { border: 0; border-radius: 14px; }
+  .item select, .item button, .item input[type=text] { background: var(--field); border-color: transparent; border-radius: 10px; }
+  .grid button, #recenter { border: 0; border-radius: 14px; }
 </style>
 </head>
 <body data-tab="map">
@@ -108,7 +191,7 @@
     <div id="hudSpeed"><b id="hudKmh">0</b><small>km/h</small></div>
   </div>  <form id="searchForm">
     <input id="query" type="text" placeholder="Search or paste location" enterkeyhint="search" autocomplete="off">
-    <button>Search</button>
+    <button aria-label="Search">Search</button>
   </form>
   <div id="chips"><button id="connect">ESP32</button><button id="gps">GPS</button><button id="home" type="button">Home</button><button id="pasteGo" type="button">Paste &amp; go</button></div>
   <div id="results"></div>
@@ -1182,6 +1265,9 @@ try {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': '#8a93a0', 'line-width': 7 } });
     map.addSource('route', { type: 'geojson', data: routeLine() });
+    map.addLayer({ id: 'route-edge', type: 'line', source: 'route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#0b4fb3', 'line-width': lineWidth() * 2 + 4 } });
     map.addLayer({ id: 'route', type: 'line', source: 'route',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': '#1a73e8', 'line-width': lineWidth() * 2 } });
@@ -1551,7 +1637,10 @@ const lineWidth = () => Number($('lineWidth').value);
 $('lineWidth').value = ['1', '3', '5', '7'].includes(localStorage.getItem('lineWidth')) ? localStorage.getItem('lineWidth') : '3';
 $('lineWidth').onchange = () => {
   localStorage.setItem('lineWidth', $('lineWidth').value);
-  if (mapReady) map.setPaintProperty('route', 'line-width', lineWidth() * 2);
+  if (mapReady) {
+    map.setPaintProperty('route', 'line-width', lineWidth() * 2);
+    map.setPaintProperty('route-edge', 'line-width', lineWidth() * 2 + 4);
+  }
   update();
 };
 
@@ -1774,7 +1863,7 @@ function showHud() {
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, 96, 96);
   g.scale(3, 3);
-  g.strokeStyle = g.fillStyle = '#5ab0ff';
+  g.strokeStyle = g.fillStyle = '#fff';
   arrowShape(g, turnAhead?.type, turnAhead?.modifier);
 }
 
