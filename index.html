@@ -567,7 +567,7 @@ function drawMap(me) {
   }
 
   const mx = (worldX(me.lon) - worldX(fix.lon)) * size, my = (worldY(me.lat) - worldY(fix.lat)) * size;
-  drawMarker(cx + mx * cos - my * sin, cy + mx * sin + my * cos, rotate ? 0 : fix.heading);
+  drawMarker(cx + mx * cos - my * sin, cy + mx * sin + my * cos, facing() == null ? null : facing() - (rotate ? fix.heading : 0));
 
   // Scale bar, 20 pixels long, bottom left.
   ctx.fillStyle = '#000';
@@ -747,7 +747,8 @@ function ahead() {
   // On a route, follow it round the corners.
   if (navigating && route) {
     const here = positionOnRoute();
-    if (here.distance < 25) {
+    // A phone in a pocket places you less exactly, so reach a little further.
+    if (here.distance < Math.max(25, Math.min(40, fix.accuracy || 0))) {
       const point = along => {
         let i = route.points.findIndex((p, n) => n > 0 && p.at >= along && p.at > route.points[n - 1].at);
         if (i < 0) i = route.points.length - 1;
@@ -766,11 +767,21 @@ function ahead() {
     lon: fix.lon + metres * Math.sin(course) / (111320 * Math.cos(fix.lat * Math.PI / 180)) };
 }
 
+// Turns are eased too, so the map swings round instead of snapping.
+let steerWay = null, steerAt = 0;
+function steer(target) {
+  if (target == null) return (steerWay = null);
+  const now = Date.now(), k = Math.min(1, (now - steerAt) / 350);
+  steerAt = now;
+  steerWay = steerWay == null ? target : (steerWay + turnBetween(steerWay, target) * k + 360) % 360;
+  return steerWay;
+}
+
 // Ease out any difference left by a new reading, so the arrow does not jump.
 function view() {
   const p = ahead();
   const k = predicting() ? Math.max(0, 1 - (Date.now() - blend.at) / 500) : 0;
-  return { ...p, lat: p.lat + blend.lat * k, lon: p.lon + blend.lon * k };
+  return { ...p, heading: steer(p.heading), lat: p.lat + blend.lat * k, lon: p.lon + blend.lon * k };
 }
 
 function update() {
@@ -904,23 +915,74 @@ $('connect').onclick = async () => {
 
 // ---------- Compass ----------
 
-let compass = null, compassOn = false, compassUsedAt = 0;
+// The compass says where north is but shakes. The gyro (read as the phone's own
+// angles) is smooth and quick but does not know north. So the gyro does the
+// turning and the compass only slowly corrects it.
+let compass = null, compassOn = false, compassUsedAt = 0, compassReadAt = 0, facingWay = null;
+let northOffset = null, awayAt = 0;
 const MOVING = 2;                           // metres per second
 const walking = () => $('mode').value === 'foot';
+function turnBetween(from, to) { return ((to - from) % 360 + 540) % 360 - 180; }
+
+// Which way the top and the back of the phone point, from its angles alone.
+function phoneYaw({ alpha, beta, gamma }) {
+  if (alpha == null || beta == null || gamma == null) return null;
+  const rad = Math.PI / 180, a = alpha * rad, b = beta * rad, g = gamma * rad;
+  const east = -Math.cos(b) * Math.sin(a) - (Math.cos(a) * Math.sin(g) + Math.cos(g) * Math.sin(a) * Math.sin(b));
+  const north = Math.cos(a) * Math.cos(b) - (Math.sin(a) * Math.sin(g) - Math.cos(a) * Math.cos(g) * Math.sin(b));
+  return Math.hypot(east, north) < 0.2 ? null : (Math.atan2(east, north) / rad + 360) % 360;
+}
+
+// Held where you can see it. In a pocket a phone hangs upside down, stands on
+// its side or faces down, and then its compass says nothing about you.
+function inView({ beta, gamma }) {
+  return beta == null || gamma == null || (beta > -15 && beta < 80 && Math.abs(gamma) < 50);
+}
 
 function onOrientation(event) {
   let heading = event.webkitCompassHeading;
   if (heading == null && event.absolute && event.alpha != null) heading = (360 - event.alpha) % 360;
-  if (heading == null) return;
-  compass = heading;
-  // Only on foot: in a pocket or a moving vehicle the compass points anywhere.
-  if (!walking() || !fix || fix.speed > MOVING || Date.now() - compassUsedAt < 250) return;
-  if (fix.heading != null && Math.abs((heading - fix.heading + 540) % 360 - 180) < 6) return;
-  compassUsedAt = Date.now();
-  fix.heading = heading;
+  const yaw = phoneYaw(event), now = Date.now();
+  if (heading == null && yaw == null) return;
+
+  if (inView(event)) awayAt = 0;
+  else {
+    awayAt = awayAt || now;
+    if (now - awayAt < 700) return;          // a passing jolt changes nothing
+    if (facingWay != null) {                 // put away: keep the way you travelled
+      facingWay = compass = null;
+      northOffset = null;
+      if (fix && fix.speed <= MOVING) update();
+    }
+    return;
+  }
+
+  const passed = Math.min(1000, now - compassReadAt);
+  compassReadAt = now;
+  if (yaw == null) {                         // no gyro angles: smooth the compass alone
+    compass = compass == null ? heading : (compass + turnBetween(compass, heading) * Math.min(1, passed / 600) + 360) % 360;
+  } else {
+    if (heading != null) {
+      const seen = turnBetween(yaw, heading);
+      northOffset = northOffset == null ? seen : northOffset + turnBetween(northOffset, seen) * Math.min(1, passed / 3000);
+    }
+    if (northOffset == null) return;
+    compass = ((yaw + northOffset) % 360 + 360) % 360;
+  }
+
+  // Tiny tremors are ignored, and the screen is redrawn a few times a second at most.
+  if (facingWay != null && Math.abs(turnBetween(facingWay, compass)) < 4) return;
+  if (now - compassUsedAt < 150) return;
+  compassUsedAt = now;
+  facingWay = compass;
+  // While moving, the GPS direction is used: it is right however the phone is held.
+  if (!fix || fix.speed > MOVING) return;
+  if (walking()) fix.heading = facingWay;   // only on foot does the map turn too
   update();
 }
 
+// The gyro's starting point changes when the page has been asleep.
+document.addEventListener('visibilitychange', () => { if (document.hidden) northOffset = null; });
 // iOS only allows this to be asked from a button tap.
 async function startCompass() {
   if (compassOn) return;
@@ -944,6 +1006,8 @@ function metresBetween(a, b) {
 }
 
 function onPosition({ coords, timestamp }) {
+  // A very rough reading just after a good one is a wander: leave it out.
+  if (fix && !typedPlace && coords.accuracy > 60 && fix.accuracy < 30 && Date.now() - fix.at < 6000) return;
   const next = { lat: coords.latitude, lon: coords.longitude, speed: coords.speed || 0, heading: fix ? fix.heading : null };
   // Direction is only meaningful while moving: below that, keep the last one.
   const course = coords.heading != null && coords.heading >= 0 ? coords.heading : null;
@@ -956,7 +1020,7 @@ function onPosition({ coords, timestamp }) {
     if (course == null && (coords.speed == null || next.speed > steady) && step.distance > Math.max(12, coords.accuracy)) next.heading = step.bearing;
     previous = next;
   }
-  if (walking() && compass != null && next.speed <= MOVING) next.heading = compass;
+  if (walking() && facingWay != null && next.speed <= MOVING) next.heading = facingWay;
   // Some browsers give odd timestamps; fall back to the time of arrival.
   next.at = Math.abs(Date.now() - timestamp) < 5000 ? timestamp : Date.now();
   next.speed = coords.speed > 0 ? coords.speed : 0;
@@ -1063,6 +1127,18 @@ function showRouteOnMap() {
   }
 }
 
+// Which way the arrow points. Stopped, it is where the compass says the phone
+// faces; moving, the way you are travelling. With neither, the way the route
+// leaves. The compass turns only the arrow, never the map in a vehicle.
+function facing() {
+  if (facingWay != null && fix.speed <= MOVING) return facingWay;
+  if (fix.heading != null) return fix.heading;
+  if (navigating && route) {
+    const along = positionOnRoute().along + 30;
+    return metresBetween(fix, route.points.find(p => p.at > along) || route.points[route.points.length - 1]).bearing;
+  }
+  return facingWay;
+}
 function showMeOnMap() {
   if (!map) return;
   if (!meMarker) {
@@ -1072,7 +1148,7 @@ function showMeOnMap() {
     map.jumpTo({ center: [fix.lon, fix.lat], zoom: 15 });
   }
   // An arrow when the direction is known, otherwise a dot.
-  const shape = fix.heading == null ? 'dot' : 'arrow';
+  const way = facing(), shape = way == null ? 'dot' : 'arrow';
   const element = meMarker.getElement();
   if (element.dataset.shape !== shape) {
     element.dataset.shape = shape;
@@ -1080,7 +1156,7 @@ function showMeOnMap() {
       ? '<path d="M17 3 L29 30 L17 23 L5 30 Z"'
       : '<circle cx="17" cy="17" r="9"') + ' fill="#1a73e8" stroke="#fff" stroke-width="3"/></svg>';
   }
-  meMarker.setRotation(fix.heading || 0);
+  meMarker.setRotation(way || 0);
   meMarker.setLngLat([fix.lon, fix.lat]);
   if (navigating && route && mapReady) map.getSource('route').setData(routeLine());
   if (navigating && !panned() && Date.now() > flyingUntil && $('dark').hidden) map.easeTo({ center: [fix.lon, fix.lat], bearing: fix.heading ?? map.getBearing(), duration: 200, easing: x => x });
