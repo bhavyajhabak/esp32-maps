@@ -554,7 +554,7 @@ function drawMap(me) {
       return [cx + x * cos - y * sin, cy + x * sin + y * cos];
     };
     ctx.beginPath();
-    route.points.forEach((p, i) => { const [x, y] = onScreen(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    pointsAhead().forEach((p, i) => { const [x, y] = onScreen(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     for (const [colour, width] of [['#000', lineWidth() + 4], ['#fff', lineWidth()]]) {
       ctx.strokeStyle = colour;
       ctx.lineWidth = width;
@@ -906,14 +906,15 @@ $('connect').onclick = async () => {
 
 let compass = null, compassOn = false, compassUsedAt = 0;
 const MOVING = 2;                           // metres per second
+const walking = () => $('mode').value === 'foot';
 
 function onOrientation(event) {
   let heading = event.webkitCompassHeading;
   if (heading == null && event.absolute && event.alpha != null) heading = (360 - event.alpha) % 360;
   if (heading == null) return;
   compass = heading;
-  // While moving, the GPS direction is right however the phone is mounted.
-  if (!fix || fix.speed > MOVING || Date.now() - compassUsedAt < 250) return;
+  // Only on foot: in a pocket or a moving vehicle the compass points anywhere.
+  if (!walking() || !fix || fix.speed > MOVING || Date.now() - compassUsedAt < 250) return;
   if (fix.heading != null && Math.abs((heading - fix.heading + 540) % 360 - 180) < 6) return;
   compassUsedAt = Date.now();
   fix.heading = heading;
@@ -944,15 +945,18 @@ function metresBetween(a, b) {
 
 function onPosition({ coords, timestamp }) {
   const next = { lat: coords.latitude, lon: coords.longitude, speed: coords.speed || 0, heading: fix ? fix.heading : null };
-  // Direction is only meaningful while moving.
-  if (coords.heading != null && !Number.isNaN(coords.heading) && next.speed > 0.7) next.heading = coords.heading;
+  // Direction is only meaningful while moving: below that, keep the last one.
+  const course = coords.heading != null && coords.heading >= 0 ? coords.heading : null;
+  const steady = walking() ? 0.7 : MOVING, rough = coords.accuracy > 40;
+  if (course != null && next.speed > steady && !rough) next.heading = course;
   if (!previous) previous = next;
   const step = metresBetween(previous, next);
   if (step.distance > Math.max(8, coords.accuracy / 2)) {
-    if (coords.heading == null) next.heading = step.bearing;
+    // Worked out from two places, only when the move is bigger than GPS wander.
+    if (course == null && (coords.speed == null || next.speed > steady) && step.distance > Math.max(12, coords.accuracy)) next.heading = step.bearing;
     previous = next;
   }
-  if (compass != null && next.speed <= MOVING) next.heading = compass;
+  if (walking() && compass != null && next.speed <= MOVING) next.heading = compass;
   // Some browsers give odd timestamps; fall back to the time of arrival.
   next.at = Math.abs(Date.now() - timestamp) < 5000 ? timestamp : Date.now();
   next.speed = coords.speed > 0 ? coords.speed : 0;
@@ -1022,8 +1026,28 @@ $('usePlace').onclick = () => {
 const PUNE = [73.8567, 18.5204];            // longitude, latitude
 let map = null, mapReady = false, meMarker = null, destMarker = null;
 
+// How far along the route you have got, so that part can be left undrawn.
+let done = 0, doneFor = null, leaps = 0;
+
+function pointsAhead() {
+  if (!navigating) return route.points;
+  if (doneFor !== route) { doneFor = route; done = 0; leaps = 0; }
+  const here = positionOnRoute();
+  // Only forward, and a sudden leap has to be seen a few times to be believed.
+  if (here.distance < 30 && here.along > done && (here.along - done < 500 || ++leaps > 5)) {
+    done = here.along;
+    leaps = 0;
+  }
+  const i = route.points.findIndex(p => p.at > done);
+  if (i < 1) return route.points.slice(-2);
+  const a = route.points[i - 1], b = route.points[i];
+  const t = Math.max(0, (done - a.at) / (b.at - a.at || 1));
+  const lat = a.lat + (b.lat - a.lat) * t, lon = a.lon + (b.lon - a.lon) * t;
+  return [{ lat, lon, wx: worldX(lon), wy: worldY(lat), at: done }, ...route.points.slice(i)];
+}
+
 function routeLine() {
-  return { type: 'Feature', geometry: { type: 'LineString', coordinates: route ? route.points.map(p => [p.lon, p.lat]) : [] } };
+  return { type: 'Feature', geometry: { type: 'LineString', coordinates: route ? pointsAhead().map(p => [p.lon, p.lat]) : [] } };
 }
 
 function showRouteOnMap() {
@@ -1058,6 +1082,7 @@ function showMeOnMap() {
   }
   meMarker.setRotation(fix.heading || 0);
   meMarker.setLngLat([fix.lon, fix.lat]);
+  if (navigating && route && mapReady) map.getSource('route').setData(routeLine());
   if (navigating && !panned() && Date.now() > flyingUntil && $('dark').hidden) map.easeTo({ center: [fix.lon, fix.lat], bearing: fix.heading ?? map.getBearing(), duration: 200, easing: x => x });
 }
 
@@ -1395,6 +1420,7 @@ $('go').onclick = () => {
   keepAwake();
   startCompass();
   navigating = !navigating;
+  doneFor = null;
   navText = '';
   goWhenReady = false;
   remember(navigating ? destination : null);
