@@ -497,6 +497,7 @@ function visibleTiles(mpp) {
 // ---------- Moving the map with the ESP32 buttons ----------
 
 let pan = { east: 0, north: 0 };            // metres the view is moved away from you
+let viewAnchor = null;                      // colour screen: the spot the dragged view stays on, even as you move
 const panned = () => pan.east !== 0 || pan.north !== 0;
 
 // Move the view by a number of display pixels: right and down are positive.
@@ -506,6 +507,7 @@ function moveView(sx, sy) {
   const mpp = SCALES[scaleIndex];
   pan.east += (sx * Math.cos(h) - sy * Math.sin(h)) * mpp;
   pan.north -= (sx * Math.sin(h) + sy * Math.cos(h)) * mpp;
+  { const real = shown || fix; viewAnchor = panned() ? { lat: real.lat + pan.north / 111320, lon: real.lon + pan.east / (111320 * Math.cos(real.lat * Math.PI / 180)) } : null; }
   $('recenterRow').hidden = !panned();
   update();
 }
@@ -513,6 +515,7 @@ function moveView(sx, sy) {
 function recenter() {
   if (!fix) return;
   pan = { east: 0, north: 0 };
+  viewAnchor = null;
   $('recenterRow').hidden = true;
   map?.easeTo({ center: [fix.lon, fix.lat] });
   update();
@@ -1312,6 +1315,8 @@ const tftPreview = (() => {
     const mpt = 40075016.686 * Math.cos(pose.lat * Math.PI / 180) / N, tilePx = mpt / mpp, k = tilePx / 1024;
     const rot = up && pose.heading != null, a = rot ? -pose.heading * Math.PI / 180 : 0, ca = Math.cos(a), sa = Math.sin(a);
     const cx = 120, cy = rot ? 214 : 170, [wx, wy] = worldOf(pose.lat, pose.lon);
+    const [mwx, mwy] = pose.meLat == null ? [wx, wy] : worldOf(pose.meLat, pose.meLon);
+    const mdx = (mwx - wx) * tilePx, mdy = (mwy - wy) * tilePx, meX = cx + mdx * ca - mdy * sa, meY = cy + mdx * sa + mdy * ca;
     const at = (sx, sy, x, y) => { const px = (sx - wx) * tilePx + x * k, py = (sy - wy) * tilePx + y * k; return [cx + px * ca - py * sa, cy + px * sa + py * ca]; };
     const atRoute = (x, y) => { const px = (x / 1024 - wx) * tilePx, py = (y / 1024 - wy) * tilePx; return [cx + px * ca - py * sa, cy + px * sa + py * ca]; };
     g.fillStyle = C.bg; g.fillRect(0, 0, W, H); g.lineCap = g.lineJoin = 'round';
@@ -1330,16 +1335,16 @@ const tftPreview = (() => {
         g.strokeStyle = edge ? (kind === 1 ? C.majorEdge : C.middleEdge) : [0, C.major, C.middle, C.minor, C.service, C.path][kind];
         g.lineWidth = edge ? w + 2 : w; g.stroke(); } }
     if (rt.length > 1) {
-      const [pwx, pwy] = [wx, wy]; let best = 0, bd = 1e18;
+      const [pwx, pwy] = [mwx, mwy]; let best = 0, bd = 1e18;
       rt.forEach(([x, y], i) => { const d = Math.hypot(x / 1024 - pwx, y / 1024 - pwy); if (d < bd) { bd = d; best = i; } });
-      g.beginPath(); g.moveTo(cx, cy);
+      g.beginPath(); g.moveTo(meX, meY);
       for (let i = best + 1; i < rt.length; i++) { const [x, y] = atRoute(rt[i][0], rt[i][1]); g.lineTo(x, y); }
       for (const [col, wd] of [[C.routeEdge, 9], [C.route, 6]]) { g.strokeStyle = col; g.lineWidth = wd; g.stroke(); }
       const [ex, ey] = atRoute(...rt[rt.length - 1]);
       g.beginPath(); g.arc(ex, ey, 6, 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#d33'; g.lineWidth = 3; g.stroke();
     }
     const way = (pose.facing != null ? pose.facing : 0) - (rot ? pose.heading : 0);
-    g.save(); g.translate(cx, cy); g.rotate(way * Math.PI / 180);
+    g.save(); g.translate(meX, meY); g.rotate(way * Math.PI / 180);
     g.beginPath(); g.moveTo(0, -15); g.lineTo(11, 11); g.lineTo(0, 5); g.lineTo(-11, 11); g.closePath();
     g.fillStyle = C.me; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke(); g.restore();
     if (rot) { g.save(); g.translate(214, 62); g.rotate(a); g.beginPath(); g.arc(0, 0, 15, 0, 7); g.fillStyle = C.bar; g.fill();
@@ -1355,7 +1360,8 @@ const tftPreview = (() => {
       if (lines[1]) { g.fillStyle = C.text2; g.fillText(lines[1].slice(0, 19), 4, 21); } }
   }
   const follow = () => { if (!fix) return; const real = shown || fix;
-    pose = { lat: real.lat + pan.north / 111320, lon: real.lon + pan.east / (111320 * Math.cos(real.lat * Math.PI / 180)), heading: real.heading == null ? null : real.heading, facing: facing() }; };
+    const at = viewAnchor || real;
+    pose = { lat: at.lat, lon: at.lon, meLat: real.lat, meLon: real.lon, heading: real.heading == null ? null : real.heading, facing: facing() }; };
   setInterval(() => { if (document.body.dataset.tab === 'display' && !document.body.classList.contains('oled')) { try { follow(); } catch (e) { /* not ready yet */ } draw(); } }, 250);
   waiting();
   return {
@@ -1389,7 +1395,7 @@ async function tftWrite(kind, payload) {    // large things go in numbered piece
 
 function tftPosition() {
   const real = shown || fix, bytes = new Uint8Array(19), view = new DataView(bytes.buffer);
-  const p = { ...real, lat: real.lat + pan.north / 111320, lon: real.lon + pan.east / (111320 * Math.cos(real.lat * Math.PI / 180)) };   // the view moved by dragging
+  const p = viewAnchor ? { ...real, lat: viewAnchor.lat, lon: viewAnchor.lon } : real;   // the view moved by dragging stays where it was put
   const cue = navigating && route ? nextCue(route,doneFor === route ? done : 0, (x, y) => tiles.get(x + '/' + y), p.lat) : null;
   if (cue) { bytes[16] = cue.type; view.setUint16(17, cue.metres, true); }
   const way = facing();
