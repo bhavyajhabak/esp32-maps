@@ -80,7 +80,7 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
   .note { color: var(--muted); font-size: 13px; }
   .group .note { margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-  #tftView { display: none; width: 100%; background: #0e121a; border: 6px solid #05070a; border-radius: 14px; box-shadow: 0 8px 30px #0008; box-sizing: border-box; }
+  #tftView { touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; display: none; width: 100%; background: #0e121a; border: 6px solid #05070a; border-radius: 14px; box-shadow: 0 8px 30px #0008; box-sizing: border-box; }
   body:not(.oled) #tftView { display: block; }
   body:not(.oled) #screen, body:not(.oled) #overlay, body:not(.oled) #turnLine { display: none; }
   body:not(.oled) #view { width: min(240px, 100%); margin: 0 auto; }
@@ -221,7 +221,7 @@
   <h1>Display</h1>
   <div id="view"><canvas id="tftView" width="240" height="320"></canvas><canvas id="screen" width="64" height="128"></canvas><div id="overlay"></div><div id="turnLine"></div></div>
   <p class="note" id="oledNote" style="text-align:center">Drag to move &middot; pinch to zoom</p>
-  <p class="note" id="tftNote" style="text-align:center">What the colour screen shows. It fills in once the board is connected and has your map squares.</p>
+  <p class="note" id="tftNote" style="text-align:center">What the colour screen shows. Drag to move the map, pinch to zoom. It fills in once the board is connected and has your map squares.</p>
   <p id="road">&nbsp;</p>
   <div class="row" id="recenterRow" hidden><button id="recenter" style="flex:1">Recenter</button></div>
   <div class="grid">
@@ -532,7 +532,8 @@ const spread = ([a, b]) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clien
 function dragTo(here) {
   if (!held || !fix) return;
   // The preview is shown bigger than the display, so scale the finger movement down.
-  const scale = W / canvas.clientWidth;
+  const shownCanvas = document.body.classList.contains('oled') ? canvas : tftView;
+  const scale = (shownCanvas === canvas ? W : 240) / (shownCanvas.clientWidth || 1);
   const dx = (here.x - held.x) * scale, dy = (here.y - held.y) * scale;
   if (Math.hypot(dx, dy) < 1) return;
   held = here;
@@ -558,16 +559,18 @@ function touched(e) {
   } else if (!pinched) dragTo(spot(fingers[0]));
 }
 for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
-  canvas.addEventListener(type, touched, { passive: false });
+  for (const c of [canvas, tftView]) c.addEventListener(type, touched, { passive: false });
 
 // A mouse, for trying it on a computer.
 canvas.addEventListener('mousedown', e => { held = spot(e); });
-for (const type of ['touchstart', 'mousedown']) canvas.addEventListener(type, () => wakeScreen(), { passive: true });
+$('tftView').addEventListener('mousedown', e => { held = spot(e); });
+for (const type of ['touchstart', 'mousedown']) [canvas, tftView].forEach(c => c.addEventListener(type, () => wakeScreen(), { passive: true }));
 window.addEventListener('mousemove', e => { if (e.buttons === 1) dragTo(spot(e)); });
 window.addEventListener('mouseup', () => { held = null; });
 
 // Stops iPhone zooming the whole page instead.
 canvas.addEventListener('gesturestart', e => e.preventDefault());
+$('tftView').addEventListener('gesturestart', e => e.preventDefault());
 // ESP32 buttons: 1 up, 2 down, 3 left, 4 right, 5 centre.
 function onButton(code) {
   if (!fix) return;
@@ -1351,7 +1354,9 @@ const tftPreview = (() => {
       g.font = 'bold 16px monospace'; g.fillStyle = C.text; g.fillText(lines[0].slice(0, 19), 4, 3);
       if (lines[1]) { g.fillStyle = C.text2; g.fillText(lines[1].slice(0, 19), 4, 21); } }
   }
-  setInterval(() => { if (document.body.dataset.tab === 'display' && !document.body.classList.contains('oled')) draw(); }, 400);
+  const follow = () => { if (!fix) return; const real = shown || fix;
+    pose = { lat: real.lat + pan.north / 111320, lon: real.lon + pan.east / (111320 * Math.cos(real.lat * Math.PI / 180)), heading: real.heading == null ? null : real.heading, facing: facing() }; };
+  setInterval(() => { if (document.body.dataset.tab === 'display' && !document.body.classList.contains('oled')) { try { follow(); } catch (e) { /* not ready yet */ } draw(); } }, 250);
   waiting();
   return {
     feed(kind, payload) {
@@ -1383,7 +1388,8 @@ async function tftWrite(kind, payload) {    // large things go in numbered piece
 }
 
 function tftPosition() {
-  const p = shown || fix, bytes = new Uint8Array(19), view = new DataView(bytes.buffer);
+  const real = shown || fix, bytes = new Uint8Array(19), view = new DataView(bytes.buffer);
+  const p = { ...real, lat: real.lat + pan.north / 111320, lon: real.lon + pan.east / (111320 * Math.cos(real.lat * Math.PI / 180)) };   // the view moved by dragging
   const cue = navigating && route ? nextCue(route,doneFor === route ? done : 0, (x, y) => tiles.get(x + '/' + y), p.lat) : null;
   if (cue) { bytes[16] = cue.type; view.setUint16(17, cue.metres, true); }
   const way = facing();
