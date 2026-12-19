@@ -80,7 +80,12 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
   .note { color: var(--muted); font-size: 13px; }
   .group .note { margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-  #view { position: relative; width: 184px; padding: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #tftView { display: none; width: 100%; background: #0e121a; border: 6px solid #05070a; border-radius: 14px; box-shadow: 0 8px 30px #0008; box-sizing: border-box; }
+  body:not(.oled) #tftView { display: block; }
+  body:not(.oled) #screen, body:not(.oled) #overlay, body:not(.oled) #turnLine { display: none; }
+  body:not(.oled) #view { width: min(240px, 100%); margin: 0 auto; }
+  body:not(.oled) #invert, body:not(.oled) #orient, body:not(.oled) #flip, body:not(.oled) #oledNote { display: none; }
+  body.oled #tftNote { display: none; }  #view { position: relative; width: 184px; padding: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   #view:has(canvas.landscape) { width: 100%; }
   #view canvas { display: block; width: 100%; image-rendering: pixelated; background: #000; border: 6px solid #05070a; border-radius: 14px; box-shadow: 0 8px 30px #0008; touch-action: none; cursor: grab; }
   #overlay { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 0 4px; background: #000; color: #fff; font: bold calc(var(--u, 2.6px) * var(--size, 9))/calc(var(--u, 2.6px) * var(--line, 8)) ui-monospace, Menlo, monospace; white-space: pre; pointer-events: none; }
@@ -214,8 +219,9 @@
 
 <div class="page" id="displayPage">
   <h1>Display</h1>
-  <div id="view"><canvas id="screen" width="64" height="128"></canvas><div id="overlay"></div><div id="turnLine"></div></div>
-  <p class="note" style="text-align:center">Drag to move &middot; pinch to zoom</p>
+  <div id="view"><canvas id="tftView" width="240" height="320"></canvas><canvas id="screen" width="64" height="128"></canvas><div id="overlay"></div><div id="turnLine"></div></div>
+  <p class="note" id="oledNote" style="text-align:center">Drag to move &middot; pinch to zoom</p>
+  <p class="note" id="tftNote" style="text-align:center">What the colour screen shows. It fills in once the board is connected and has your map squares.</p>
   <p id="road">&nbsp;</p>
   <div class="row" id="recenterRow" hidden><button id="recenter" style="flex:1">Recenter</button></div>
   <div class="grid">
@@ -1269,11 +1275,104 @@ function nextCue(route, from, tileAt, lat) {
 }
 // END TFT ENCODER
 
+// ---------- Preview of the colour screen (same squares and same drawing steps as the firmware) ----------
+const tftPreview = (() => {
+  const cv = document.getElementById('tftView'), g = cv.getContext('2d'), W = 240, H = 320, N = 65536;
+  const C = { bg:'#0e121a', water:'#103054', river:'#1c4878', rail:'#464a54', path:'#505850', service:'#3c424e', minor:'#5c6676',
+    middle:'#96a0ac', middleEdge:'#28303c', major:'#d69634', majorEdge:'#281c0a', route:'#50a0ff', routeEdge:'#081840',
+    bar:'#0c1018', text:'#ffffff', text2:'#ffb74d', me:'#4285f4' };
+  const cache = new Map(); let rt = [], label = '', pose = null;
+  const reader = b => { let p = 0; return {
+    u8: () => b[p++], uv() { let v = 0, m = 1, c; do { c = b[p++]; v += (c & 127) * m; m *= 128; } while (c & 128); return v; },
+    sv() { const z = this.uv(); return z % 2 ? -(z + 1) / 2 : z / 2; } }; };
+  function decodeSquare(b) {
+    const r = reader(b), sx = r.u8() | r.u8() << 8, sy = r.u8() | r.u8() << 8, level = r.u8(), n = r.u8() | r.u8() << 8, parts = [];
+    for (let i = 0; i < n; i++) { const kind = r.u8(), np = r.uv();
+      for (let j = 0; j < np; j++) { const cnt = r.uv(), pts = new Int16Array(cnt * 2); let x = 0, y = 0;
+        for (let k = 0; k < cnt; k++) { x += r.sv(); y += r.sv(); pts[2 * k] = x; pts[2 * k + 1] = y; }
+        parts.push({ kind, pts, first: j === 0 }); } }
+    parts.sort((a, b) => a.kind - b.kind);
+    return { sx, sy, level, parts };
+  }
+  function decodeRoute(b) { const r = reader(b), n = r.u8() | r.u8() << 8, out = []; let x = 0, y = 0;
+    for (let i = 0; i < n; i++) { x += r.sv(); y += r.sv(); out.push([x, y]); } return out; }
+  const worldOf = (lat, lon) => { const s = Math.sin(lat * Math.PI / 180); return [(lon + 180) / 360 * N, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * N]; };
+  const width = (kind, m) => { const t = { 1:[7,6,5,4,3], 2:[5,4,3,2,2], 3:[3,2,1,1,1], 4:[2,1,1,0,0], 5:[1,1,0,0,0] }[kind];
+    const i = m <= 1 ? 0 : m <= 2 ? 1 : m <= 4 ? 2 : m <= 8 ? 3 : 4; return t ? t[i] : 1; };
+  function waiting() {
+    g.fillStyle = C.bg; g.fillRect(0, 0, W, H); g.fillStyle = '#8a94a8'; g.font = '14px sans-serif'; g.textAlign = 'center';
+    g.fillText('Waiting for the board', W / 2, H / 2 - 8); g.fillText('and your location', W / 2, H / 2 + 12); g.textAlign = 'left';
+  }
+  function draw() {
+    if (!pose) return waiting();
+    const mpp = SCALES[scaleIndex], up = headingUp;
+    const mpt = 40075016.686 * Math.cos(pose.lat * Math.PI / 180) / N, tilePx = mpt / mpp, k = tilePx / 1024;
+    const rot = up && pose.heading != null, a = rot ? -pose.heading * Math.PI / 180 : 0, ca = Math.cos(a), sa = Math.sin(a);
+    const cx = 120, cy = rot ? 214 : 170, [wx, wy] = worldOf(pose.lat, pose.lon);
+    const at = (sx, sy, x, y) => { const px = (sx - wx) * tilePx + x * k, py = (sy - wy) * tilePx + y * k; return [cx + px * ca - py * sa, cy + px * sa + py * ca]; };
+    const atRoute = (x, y) => { const px = (x / 1024 - wx) * tilePx, py = (y / 1024 - wy) * tilePx; return [cx + px * ca - py * sa, cy + px * sa + py * ca]; };
+    g.fillStyle = C.bg; g.fillRect(0, 0, W, H); g.lineCap = g.lineJoin = 'round';
+    const near = [...cache.values()].filter(q => Math.hypot((q.sx + .5 - wx) * tilePx, (q.sy + .5 - wy) * tilePx) < 260 + tilePx * .75);
+    const trace = (q, p) => { g.beginPath(); for (let i = 0; i < p.pts.length; i += 2) { const [x, y] = at(q.sx, q.sy, p.pts[i], p.pts[i + 1]); i ? g.lineTo(x, y) : g.moveTo(x, y); } };
+    for (const q of near) { let open = false;
+      for (const p of q.parts) if (p.kind === 8) { if (p.first) { if (open) { g.fillStyle = C.water; g.fill('evenodd'); } g.beginPath(); open = true; }
+        for (let i = 0; i < p.pts.length; i += 2) { const [x, y] = at(q.sx, q.sy, p.pts[i], p.pts[i + 1]); i ? g.lineTo(x, y) : g.moveTo(x, y); } g.closePath(); }
+      if (open) { g.fillStyle = C.water; g.fill('evenodd'); } }
+    for (const kind of [7, 6]) for (const q of near) for (const p of q.parts) if (p.kind === kind) {
+      trace(q, p); g.strokeStyle = kind === 7 ? C.river : C.rail; g.lineWidth = kind === 7 ? 2 : 1; g.setLineDash(kind === 6 ? [4, 3] : []); g.stroke(); }
+    g.setLineDash([]);
+    for (const edge of [true, false]) for (const kind of [5, 4, 3, 2, 1]) {
+      const w = width(kind, mpp); if (!w || (edge && kind > 2)) continue;
+      for (const q of near) for (const p of q.parts) if (p.kind === kind) { trace(q, p);
+        g.strokeStyle = edge ? (kind === 1 ? C.majorEdge : C.middleEdge) : [0, C.major, C.middle, C.minor, C.service, C.path][kind];
+        g.lineWidth = edge ? w + 2 : w; g.stroke(); } }
+    if (rt.length > 1) {
+      const [pwx, pwy] = [wx, wy]; let best = 0, bd = 1e18;
+      rt.forEach(([x, y], i) => { const d = Math.hypot(x / 1024 - pwx, y / 1024 - pwy); if (d < bd) { bd = d; best = i; } });
+      g.beginPath(); g.moveTo(cx, cy);
+      for (let i = best + 1; i < rt.length; i++) { const [x, y] = atRoute(rt[i][0], rt[i][1]); g.lineTo(x, y); }
+      for (const [col, wd] of [[C.routeEdge, 9], [C.route, 6]]) { g.strokeStyle = col; g.lineWidth = wd; g.stroke(); }
+      const [ex, ey] = atRoute(...rt[rt.length - 1]);
+      g.beginPath(); g.arc(ex, ey, 6, 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#d33'; g.lineWidth = 3; g.stroke();
+    }
+    const way = (pose.facing != null ? pose.facing : 0) - (rot ? pose.heading : 0);
+    g.save(); g.translate(cx, cy); g.rotate(way * Math.PI / 180);
+    g.beginPath(); g.moveTo(0, -15); g.lineTo(11, 11); g.lineTo(0, 5); g.lineTo(-11, 11); g.closePath();
+    g.fillStyle = C.me; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke(); g.restore();
+    if (rot) { g.save(); g.translate(214, 62); g.rotate(a); g.beginPath(); g.arc(0, 0, 15, 0, 7); g.fillStyle = C.bar; g.fill();
+      g.beginPath(); g.moveTo(0, -12); g.lineTo(6, 6); g.lineTo(-6, 6); g.closePath(); g.fillStyle = '#e53935'; g.fill(); g.restore(); }
+    let m = 10; for (const c of [10, 20, 50, 100, 200, 500, 1000, 2000]) if (c / mpp <= 100) m = c;
+    const len = m / mpp;
+    g.fillStyle = C.bar; g.fillRect(4, 296, len + 44, 20);
+    g.fillStyle = '#fff'; g.fillRect(8, 308, len, 2); g.fillRect(8, 303, 2, 7); g.fillRect(8 + len - 2, 303, 2, 7);
+    g.font = '9px monospace'; g.textBaseline = 'top'; g.fillText(m >= 1000 ? m / 1000 + ' km' : m + ' m', 8, 298);
+    const lines = label.split('\n'), h = lines.length > 1 ? 38 : 22;
+    if (label) { g.fillStyle = C.bar; g.fillRect(0, 0, W, h);
+      g.font = 'bold 16px monospace'; g.fillStyle = C.text; g.fillText(lines[0].slice(0, 19), 4, 3);
+      if (lines[1]) { g.fillStyle = C.text2; g.fillText(lines[1].slice(0, 19), 4, 21); } }
+  }
+  setInterval(() => { if (document.body.dataset.tab === 'display' && !document.body.classList.contains('oled')) draw(); }, 400);
+  waiting();
+  return {
+    feed(kind, payload) {
+      try {
+        if (kind === 1) { const q = decodeSquare(payload); cache.set(q.sx + '/' + q.sy, q);
+          while (cache.size > 64 && pose) { const [wx, wy] = worldOf(pose.lat, pose.lon); let far = null, fd = -1;
+            for (const [key, v] of cache) { const d = Math.hypot(v.sx + .5 - wx, v.sy + .5 - wy); if (d > fd) { fd = d; far = key; } } cache.delete(far); } }
+        else if (kind === 2) rt = payload.length > 2 ? decodeRoute(payload) : [];
+        else if (kind === 3) label = new TextDecoder().decode(payload);
+      } catch (e) { /* a preview must never stop the real sending */ }
+    },
+    pose(p, facing) { pose = { lat: p.lat, lon: p.lon, heading: p.heading == null ? null : p.heading, facing }; },
+    clear() { cache.clear(); rt = []; label = ''; },
+  };
+})();
 let tft = false;                            // the connected display is the colour one
 let tftTx = 0, tftLabel = null, tftRoute;
 const tftSquares = new Map();               // "sx/sy" -> {level, sentAt, acked, tries}
 
 async function tftWrite(kind, payload) {    // large things go in numbered pieces
+  tftPreview.feed(kind, payload);
   tftTx = (tftTx + 1) & 255;
   for (let at = 0; at < payload.length; at += CHUNK) {
     const part = payload.subarray(at, at + CHUNK), packet = new Uint8Array(7 + part.length);
@@ -1287,7 +1386,9 @@ function tftPosition() {
   const p = shown || fix, bytes = new Uint8Array(19), view = new DataView(bytes.buffer);
   const cue = navigating && route ? nextCue(route,doneFor === route ? done : 0, (x, y) => tiles.get(x + '/' + y), p.lat) : null;
   if (cue) { bytes[16] = cue.type; view.setUint16(17, cue.metres, true); }
-  const way = facing(), deci = d => d == null ? 0xFFFF : Math.round(((d % 360) + 360) % 360 * 10) % 3600;
+  const way = facing();
+  tftPreview.pose(p, way);
+  const deci = d => d == null ? 0xFFFF : Math.round(((d % 360) + 360) % 360 * 10) % 3600;
   bytes[0] = 0x11;
   view.setInt32(1, Math.round(p.lat * 1e7), true);
   view.setInt32(5, Math.round(p.lon * 1e7), true);
@@ -1455,6 +1556,8 @@ async function openChannel() {
       await info.startNotifications();
     }
   } catch (e) { /* the OLED firmware */ }
+  document.body.classList.toggle('oled', !tft);
+  if (tft) tftPreview.clear();
   tftSquares.clear();
   tftLabel = null;
   tftRoute = undefined;
