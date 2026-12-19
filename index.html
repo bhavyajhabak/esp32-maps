@@ -288,6 +288,7 @@
 const SERVICE = '7b1e0001-5c1a-4d2e-9f3a-6a2b1c0d9e10';
 const DATA = '7b1e0002-5c1a-4d2e-9f3a-6a2b1c0d9e10';
 const BUTTONS = '7b1e0003-5c1a-4d2e-9f3a-6a2b1c0d9e10';
+const INFO = '7b1e0004-5c1a-4d2e-9f3a-6a2b1c0d9e10';   // only the colour-screen firmware has this one
 let W = 64, H = 128;                        // swapped in landscape
 const Z = 14, CHUNK = 172;
 const SCALES = [0.5, 1, 2, 4, 8, 16];            // metres per pixel
@@ -930,6 +931,433 @@ function update() {
 
 setInterval(() => { if (predicting() && Date.now() - fix.at < 2500) update(); }, 200);
 
+// ---------- Colour screen: nearby squares ----------
+// For the 2.4" colour display (Esp32MapsTFT). The phone does not send a picture. It cuts the
+// map into fixed squares (zoom-16 tiles, about 580 m), sends each square's roads and water once
+// as lines, and then only a small position packet. The display draws, turns and moves the map itself.
+// BEGIN TFT ENCODER
+const SQ_Z = 16, SQ_SIZE = 1024, SQ_MARGIN = 6;
+const KIND_LEVEL = [0, 0, 0, 1, 2, 2, 0, 0, 0];     // detail level at which each kind starts to show
+function roadKind(cls) {                            // 1 major .. 5 path, 6 rail
+  if (cls === 'motorway' || cls === 'trunk' || cls === 'primary') return 1;
+  if (cls === 'secondary' || cls === 'tertiary') return 2;
+  if (cls === 'minor') return 3;
+  if (cls === 'service' || cls === 'track') return 4;
+  if (cls === 'path') return 5;
+  if (cls === 'rail') return 6;
+  return 0;
+}
+
+function simplify(pts, tol) {                       // Douglas-Peucker
+  if (pts.length < 3) return pts;
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const ax = pts[a][0], ay = pts[a][1], dx = pts[b][0] - ax, dy = pts[b][1] - ay, len2 = dx * dx + dy * dy;
+    let far = -1, worst = tol * tol;
+    for (let i = a + 1; i < b; i++) {
+      let t = len2 ? ((pts[i][0] - ax) * dx + (pts[i][1] - ay) * dy) / len2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const ex = ax + t * dx - pts[i][0], ey = ay + t * dy - pts[i][1], d = ex * ex + ey * ey;
+      if (d > worst) { worst = d; far = i; }
+    }
+    if (far >= 0) { keep[far] = 1; stack.push([a, far], [far, b]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
+function clipSegment(ax, ay, bx, by, lo, hi) {      // Liang-Barsky
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  for (const [p, q] of [[-dx, ax - lo], [dx, hi - ax], [-dy, ay - lo], [dy, hi - ay]]) {
+    if (p === 0) { if (q < 0) return null; continue; }
+    const r = q / p;
+    if (p < 0) { if (r > t1) return null; if (r > t0) t0 = r; }
+    else { if (r < t0) return null; if (r < t1) t1 = r; }
+  }
+  return [ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy];
+}
+
+// The part of a line inside one square (a little over the edge, so squares overlap without gaps).
+function clipLine(pts, ox, oy) {
+  const lo = -SQ_MARGIN, hi = SQ_SIZE + SQ_MARGIN, parts = [];
+  let cur = null;
+  for (let i = 1; i < pts.length; i++) {
+    const s = clipSegment(pts[i - 1][0] - ox, pts[i - 1][1] - oy, pts[i][0] - ox, pts[i][1] - oy, lo, hi);
+    if (!s) { cur = null; continue; }
+    const a = [Math.round(s[0]), Math.round(s[1])], b = [Math.round(s[2]), Math.round(s[3])];
+    const last = cur && cur[cur.length - 1];
+    if (!last || last[0] !== a[0] || last[1] !== a[1]) { cur = [a]; parts.push(cur); }
+    if (b[0] !== cur[cur.length - 1][0] || b[1] !== cur[cur.length - 1][1]) cur.push(b);
+  }
+  return parts.filter(p => p.length >= 2);
+}
+
+function clipRing(ring, ox, oy) {                   // Sutherland-Hodgman against the square
+  let pts = ring.map(p => [p[0] - ox, p[1] - oy]);
+  if (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) pts.pop();
+  const lo = -SQ_MARGIN, hi = SQ_SIZE + SQ_MARGIN;
+  for (const [axis, bound, above] of [[0, lo, true], [0, hi, false], [1, lo, true], [1, hi, false]]) {
+    const out = [], inside = p => above ? p[axis] >= bound : p[axis] <= bound;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length], ia = inside(a), ib = inside(b);
+      if (ia) out.push(a);
+      if (ia !== ib) {
+        const t = (bound - a[axis]) / (b[axis] - a[axis]);
+        out.push(axis === 0 ? [bound, a[1] + t * (b[1] - a[1])] : [a[0] + t * (b[0] - a[0]), bound]);
+      }
+    }
+    pts = out;
+    if (pts.length < 3) return null;
+  }
+  return pts.map(p => [Math.round(p[0]), Math.round(p[1])]);
+}
+
+// The lines of one square, from the zoom-14 tile that contains it.
+function squareItems(layers, sx, sy, level) {
+  const ox = (sx & 3) * SQ_SIZE, oy = (sy & 3) * SQ_SIZE, items = [];
+  const lines = (layer, kindOf) => {
+    if (!layer) return;
+    for (const f of layer.features) {
+      if (f.type !== 2) continue;
+      const kind = kindOf(f);
+      if (!kind || KIND_LEVEL[kind] > level) continue;
+      const parts = [];
+      for (const part of f.parts) parts.push(...clipLine(simplify(part, 1.5), ox, oy));
+      if (parts.length) items.push({ kind, parts });
+    }
+  };
+  lines(layers.transportation, f => roadKind(f.props.class));
+  lines(layers.waterway, () => 7);
+  const water = layers.water;
+  if (water) for (const f of water.features) {
+    if (f.type !== 3) continue;
+    const parts = [];
+    for (const ring of f.parts) { const r = clipRing(simplify(ring, 1.5), ox, oy); if (r) parts.push(r); }
+    if (parts.length) items.push({ kind: 8, parts });
+  }
+  return items;
+}
+
+function putVarints(out) {
+  return {
+    u(v) { while (v >= 128) { out.push((v & 127) | 128); v = Math.floor(v / 128); } out.push(v); },
+    s(v) { v = Math.round(v); let z = v < 0 ? -2 * v - 1 : 2 * v; while (z >= 128) { out.push((z % 128) | 128); z = Math.floor(z / 128); } out.push(z); }
+  };
+}
+
+// sx sy (u16) level (u8) items (u16), then per item: kind, parts, and per part: points, first point, steps.
+function encodeSquare(sx, sy, level) {
+  const tile = tiles.get((sx >> 2) + '/' + (sy >> 2));
+  if (!tile || !tile.layers) return null;
+  const items = squareItems(tile.layers, sx, sy, level);
+  const out = [sx & 255, sx >> 8, sy & 255, sy >> 8, level, items.length & 255, items.length >> 8];
+  const put = putVarints(out);
+  for (const it of items) {
+    out.push(it.kind);
+    put.u(it.parts.length);
+    for (const p of it.parts) {
+      put.u(p.length);
+      let px = 0, py = 0;
+      for (const [x, y] of p) { put.s(x - px); put.s(y - py); px = x; py = y; }
+    }
+  }
+  return Uint8Array.from(out);
+}
+
+// The route, as points in the same units as the squares (zoom 16, 1024 per square).
+function encodeRoute(points) {
+  const pts = simplify(points.map(p => [Math.round(p.wx * 4 * SQ_SIZE), Math.round(p.wy * 4 * SQ_SIZE)]), 2).slice(0, 3000);
+  const out = [pts.length & 255, pts.length >> 8], put = putVarints(out);
+  let px = 0, py = 0;
+  for (const [x, y] of pts) { put.s(x - px); put.s(y - py); px = x; py = y; }
+  return Uint8Array.from(out);
+}
+
+// Squares worth having for this position and zoom, nearest first, with the detail they need.
+// `ahead` is the way you are going: [x, y, metres from you] spots in square units, e.g. along the route.
+// Squares on it go before squares that are merely near, and may lie beyond the usual reach.
+function wantedSquares(lat, lon, mpp, ahead) {
+  const n = 2 ** SQ_Z, s = Math.sin(lat * Math.PI / 180);
+  const wx = (lon + 180) / 360 * n, wy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
+  const metres = 40075016.686 * Math.cos(lat * Math.PI / 180) / n;
+  const reach = Math.min(1600, 340 * mpp) / metres + 0.8;      // in squares
+  const level = mpp >= 8 ? 0 : mpp >= 2 ? 1 : 2;
+  const found = new Map();
+  const add = (x, y, rank) => {
+    const key = x + '/' + y, old = found.get(key);
+    if (old) { if (rank < old.rank) old.rank = rank; return; }
+    found.set(key, { sx: x, sy: y, level, rank, key });
+  };
+  for (let x = Math.floor(wx - reach); x <= Math.floor(wx + reach); x++)
+    for (let y = Math.floor(wy - reach); y <= Math.floor(wy + reach); y++) {
+      const d = Math.hypot(x + 0.5 - wx, y + 0.5 - wy);
+      if (d <= reach) add(x, y, d < 0.8 ? d - 10 : d);          // the square you are in always comes first
+    }
+  for (const [ax, ay, m] of ahead || []) add(Math.floor(ax), Math.floor(ay), m / metres * 0.5);
+  return [...found.values()].sort((a, b) => a.rank - b.rank);
+}
+
+// Spots along the way you are heading, every 150 m: the rest of the route when navigating,
+// otherwise straight on while moving.
+function tftAhead(p) {
+  const out = [], STEP = 150;
+  if (route && navigating) {
+    const from = doneFor === route ? done : 0, pts = route.points;
+    let next = from + STEP;
+    for (let i = 1; i < pts.length && next <= from + 2500; i++) {
+      const a = pts[i - 1], b = pts[i];
+      while (next <= b.at && next <= from + 2500) {
+        const t = b.at > a.at ? Math.max(0, (next - a.at) / (b.at - a.at)) : 0;
+        out.push([(a.wx + (b.wx - a.wx) * t) * 4, (a.wy + (b.wy - a.wy) * t) * 4, next - from]);
+        next += STEP;
+      }
+    }
+  } else if (fix && fix.course != null && fix.speed > MOVING) {
+    const n = 2 ** SQ_Z, s = Math.sin(p.lat * Math.PI / 180), c = fix.course * Math.PI / 180;
+    const per = 40075016.686 * Math.cos(p.lat * Math.PI / 180) / n;
+    const x0 = (p.lon + 180) / 360 * n, y0 = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
+    for (let m = STEP; m <= 1500; m += STEP) out.push([x0 + Math.sin(c) * m / per, y0 - Math.cos(c) * m / per, m]);
+  }
+  return out;
+}
+// ---- Flyover / underpass ahead -------------------------------------------------------------------
+// The map tiles say which road pieces are on a bridge or in a tunnel. Where the route runs along one for
+// long enough, the display is told so, with the distance. Rivers and small canals are bridges too, and
+// those are not flyovers, so a bridge that is over water is ignored.
+const GRADE_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor']);
+const GRADE_NEAR = 6, GRADE_ANGLE = 20, GRADE_STEP = 10, GRADE_LOOK = 700, GRADE_SHOW = 400;
+const GRADE_MIN = { 1: 120, 2: 80, 5: 120 };           // metres of bridge / tunnel before it counts
+
+function tileGrade(tile) {                      // the bridge and tunnel pieces and the water of a tile, once
+  if (tile.grade) return tile.grade;
+  const g = { pieces: [], plain: [], rings: [], lines: [] }, layers = tile.layers || {};
+  if (layers.transportation) for (const f of layers.transportation.features) {
+    const b = f.props.brunnel, cls = f.props.class;
+    if (f.type !== 2) continue;
+    if (b !== 'bridge' && b !== 'tunnel') {                      // an ordinary road on the ground
+      if (cls !== 'path' && cls !== 'transit' && cls !== 'rail' && cls !== 'track') for (const part of f.parts) g.plain.push({ kind: 0, pts: part });
+      continue;
+    }
+    if (!GRADE_CLASSES.has(cls)) continue;
+    for (const part of f.parts) {
+      let len = 0;
+      for (let i = 1; i < part.length; i++) len += Math.hypot(part[i][0] - part[i - 1][0], part[i][1] - part[i - 1][1]);
+      g.pieces.push({ kind: b === 'bridge' ? 1 : 2, pts: part, len });          // len in tile units
+    }
+  }
+  if (layers.water) for (const f of layers.water.features) if (f.type === 3) for (const r of f.parts) g.rings.push(r);
+  if (layers.waterway) for (const f of layers.waterway.features) if (f.type === 2) for (const p of f.parts) g.lines.push(p);
+  return tile.grade = g;
+}
+
+function segDistance(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return Math.hypot(px - ax - dx * t, py - ay - dy * t);
+}
+function inRing(px, py, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+// What the route is on at this spot: 1 bridge, 2 tunnel, 0 neither; also whether water is beneath it.
+function gradeAt(wx, wy, bearing, tileAt, unit) {
+  const tx = Math.floor(wx), ty = Math.floor(wy), tile = tileAt(tx, ty);
+  if (!tile || !tile.layers) return { kind: 0, water: false };
+  const g = tileGrade(tile), px = (wx - tx) * 4096, py = (wy - ty) * 4096, near = GRADE_NEAR / unit;
+  // nearest road piece that runs the same way as the route, from a list of pieces
+  const nearest = (pieces, limit) => {
+    let best = Infinity, kind = 0, found = null;
+    for (const piece of pieces) for (let i = 1; i < piece.pts.length; i++) {
+      const [ax, ay] = piece.pts[i - 1], [bx, by] = piece.pts[i], d = segDistance(px, py, ax, ay, bx, by);
+      if (d >= best || d > limit) continue;
+      let diff = Math.abs(((Math.atan2(bx - ax, -(by - ay)) * 180 / Math.PI - bearing) % 180 + 180) % 180);
+      if (diff > 90) diff = 180 - diff;
+      if (diff <= GRADE_ANGLE) { best = d; kind = piece.kind; found = piece; }
+    }
+    return { best, kind, piece: found };
+  };
+  let { best: bridgeD, kind } = nearest(g.pieces, near);
+  // The road under a flyover runs a few metres from it. If a plain road is nearer to the route than the
+  // bridge is, the route is on that road, not on the bridge.
+  if (kind && nearest(g.plain, bridgeD).best < bridgeD) kind = 0;
+  // On a plain road with a long flyover running along it within 25 m: that is "stay below".
+  let beside = false;
+  if (!kind) {
+    const wide = nearest(g.pieces, 25 / unit);
+    beside = !!wide.piece && wide.kind === 1 && wide.piece.len * unit >= 200 && nearest(g.plain, near).best < Infinity;
+  }
+  let water = false;
+  if (kind === 1) {
+    water = g.rings.some(r => inRing(px, py, r)) ||
+      g.lines.some(l => { for (let i = 1; i < l.length; i++) if (segDistance(px, py, l[i - 1][0], l[i - 1][1], l[i][0], l[i][1]) <= 10 / unit) return true; return false; });
+  }
+  return { kind, water, beside };
+}
+
+// The first flyover or underpass the route reaches within GRADE_SHOW metres: { type: 1 | 2, metres } or null.
+// `from` is how far along the route you are (metres); route.points have wx, wy in tile units and `at`.
+function gradeCue(route, from, tileAt, lat) {
+  const pts = route.points, unit = 40075016.686 * Math.cos(lat * Math.PI / 180) / 16384 / 4096;
+  const samples = [];
+  let i = 1;
+  for (let at = from; at <= from + GRADE_LOOK; at += GRADE_STEP) {
+    while (i < pts.length - 1 && pts[i].at < at) i++;
+    const a = pts[i - 1], b = pts[i];
+    if (!b || b.at <= a.at) break;
+    const t = Math.max(0, Math.min(1, (at - a.at) / (b.at - a.at)));
+    samples.push({ at, wx: a.wx + (b.wx - a.wx) * t, wy: a.wy + (b.wy - a.wy) * t, bearing: Math.atan2(b.wx - a.wx, -(b.wy - a.wy)) * 180 / Math.PI });
+  }
+  // 1 flyover, 2 underpass, 5 "stay below": the route keeps to a road that runs beside or under a long flyover
+  const marks = samples.map(s => { const m = gradeAt(s.wx, s.wy, s.bearing, tileAt, unit); return { kind: m.kind || (m.beside ? 5 : 0), water: m.water }; });
+  for (let k = 0; k < samples.length; k++) {
+    const kind = marks[k].kind;
+    if (!kind) continue;
+    let end = k, water = 0, gap = 0;                              // a run: the same kind, one missing sample allowed
+    for (let j = k; j < samples.length; j++) {
+      if (marks[j].kind === kind) { end = j; gap = 0; if (marks[j].water) water++; } else if (++gap > 1) break;
+    }
+    const length = (end - k + 1) * GRADE_STEP;
+    if (k === 0) { k = end; continue; }                           // already on it: not news
+    if (length >= GRADE_MIN[kind] && water / (end - k + 1) < 0.4) {
+      const metres = samples[k].at - from;
+      return metres <= GRADE_SHOW ? { type: kind, metres: Math.round(metres) } : null;
+    }
+    k = end;
+  }
+  return null;
+}
+// ---- A U-turn ahead, and to which side ----------------------------------------------------------
+// The router marks it as a U-turn. The side comes from the route's shape: after the turn the route lies
+// to the left or to the right of the way you were going. With no sideways gap to go by, it is a right
+// turn, the usual one on a divided road where traffic keeps left.
+function routePointAt(pts, at) {
+  let i = 1;
+  while (i < pts.length - 1 && pts[i].at < at) i++;
+  const a = pts[i - 1], b = pts[i], t = b.at > a.at ? Math.max(0, Math.min(1, (at - a.at) / (b.at - a.at))) : 0;
+  return { wx: a.wx + (b.wx - a.wx) * t, wy: a.wy + (b.wy - a.wy) * t };
+}
+
+function uturnCue(route, from, lat) {
+  const pts = route.points, metresPerUnit = 40075016.686 * Math.cos(lat * Math.PI / 180) / 16384;
+  for (const turn of route.turns || []) {
+    if (turn.modifier !== 'uturn' || turn.type === 'roundabout' || turn.type === 'rotary' || turn.at < from) continue;
+    if (turn.at - from > GRADE_SHOW) return null;
+    const before = routePointAt(pts, Math.max(0, turn.at - 25)), here = routePointAt(pts, turn.at);
+    const bearing = Math.atan2(here.wx - before.wx, -(here.wy - before.wy)), c = Math.cos(bearing), s = Math.sin(bearing);
+    let side = 0;
+    for (let d = 5; d <= 80; d += 5) {
+      const p = routePointAt(pts, turn.at + d), lateral = ((p.wx - here.wx) * c + (p.wy - here.wy) * s) * metresPerUnit;
+      if (Math.abs(lateral) > Math.abs(side)) side = lateral;
+    }
+    return { type: side < -1.5 ? 3 : 4, metres: Math.round(turn.at - from) };      // 3 left, 4 right
+  }
+  return null;
+}
+
+// Whichever of the two comes first on the route.
+function nextCue(route, from, tileAt, lat) {
+  const a = gradeCue(route, from, tileAt, lat), b = uturnCue(route, from, lat);
+  return a && b ? (b.metres < a.metres ? b : a) : a || b;
+}
+// END TFT ENCODER
+
+let tft = false;                            // the connected display is the colour one
+let tftTx = 0, tftLabel = null, tftRoute;
+const tftSquares = new Map();               // "sx/sy" -> {level, sentAt, acked, tries}
+
+async function tftWrite(kind, payload) {    // large things go in numbered pieces
+  tftTx = (tftTx + 1) & 255;
+  for (let at = 0; at < payload.length; at += CHUNK) {
+    const part = payload.subarray(at, at + CHUNK), packet = new Uint8Array(7 + part.length);
+    packet.set([0x10, kind, tftTx, at & 255, at >> 8, payload.length & 255, payload.length >> 8]);
+    packet.set(part, 7);
+    await write(packet, at + CHUNK < payload.length);
+  }
+}
+
+function tftPosition() {
+  const p = shown || fix, bytes = new Uint8Array(19), view = new DataView(bytes.buffer);
+  const cue = navigating && route ? nextCue(route,doneFor === route ? done : 0, (x, y) => tiles.get(x + '/' + y), p.lat) : null;
+  if (cue) { bytes[16] = cue.type; view.setUint16(17, cue.metres, true); }
+  const way = facing(), deci = d => d == null ? 0xFFFF : Math.round(((d % 360) + 360) % 360 * 10) % 3600;
+  bytes[0] = 0x11;
+  view.setInt32(1, Math.round(p.lat * 1e7), true);
+  view.setInt32(5, Math.round(p.lon * 1e7), true);
+  view.setUint16(9, deci(p.heading), true);
+  view.setUint16(11, deci(way), true);
+  bytes[13] = Math.min(255, Math.round((fix.speed || 0) * 3.6));
+  bytes[14] = Math.min(255, Math.round(SCALES[scaleIndex] * 4));
+  bytes[15] = (headingUp ? 1 : 0) | (navigating ? 2 : 0);
+  return bytes;
+}
+
+function tftOnInfo(view) {                  // the display says which squares it has stored
+  if (view.byteLength >= 6 && view.getUint8(0) === 1) {
+    const key = view.getUint16(1, true) + '/' + view.getUint16(3, true), st = tftSquares.get(key);
+    if (st) st.acked = Math.max(st.acked, view.getUint8(5));
+    send();
+  }
+}
+
+// One square per round, so position packets keep flowing between them.
+async function tftSendSquare() {
+  const p = shown || fix, want = wantedSquares(p.lat, p.lon, SCALES[scaleIndex], tftAhead(p));
+  for (const q of want) {
+    const st = tftSquares.get(q.key);
+    if (st && st.acked >= q.level) continue;
+    if (st && st.level === q.level && (Date.now() - st.sentAt < 3000 || st.tries >= 3)) continue;
+    const tx = q.sx >> 2, ty = q.sy >> 2, tile = tiles.get(tx + '/' + ty);
+    if (!tile || tile.failedAt) {
+      if (!tile || Date.now() - tile.failedAt > 10000) loadTile(tx, ty);
+      continue;
+    }
+    if (!tile.layers) continue;
+    const data = encodeSquare(q.sx, q.sy, q.level);
+    if (!data) continue;
+    await tftWrite(1, data);
+    tftSquares.set(q.key, { level: q.level, sentAt: Date.now(), acked: st ? st.acked : -1,
+      tries: st && st.level === q.level ? st.tries + 1 : 1 });
+    // The display keeps 64 squares and, when full, drops the one farthest from you. Keep the same
+    // count here, so a square it dropped is sent again if you come back, and only then.
+    const n = 2 ** SQ_Z, s = Math.sin(p.lat * Math.PI / 180);
+    const cx = (p.lon + 180) / 360 * n, cy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
+    while (tftSquares.size > 64) {
+      let far = null, farD = -1;
+      for (const key of tftSquares.keys()) {
+        const [x, y] = key.split('/').map(Number), d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        if (d > farD) { farD = d; far = key; }
+      }
+      tftSquares.delete(far);
+    }
+    return true;
+  }
+  return false;
+}
+
+async function tftSend() {
+  if (!fix) return false;
+  await write(tftPosition(), true);
+  if (route !== tftRoute) {
+    tftRoute = route;
+    await tftWrite(2, route ? encodeRoute(route.points) : Uint8Array.of(0, 0));
+  }
+  const label = String(roadName || '').replace(/[^\x20-\x7e\n]/g, '?').slice(0, 80);
+  if (label !== tftLabel) {
+    tftLabel = label;
+    await tftWrite(3, new TextEncoder().encode(label));
+  }
+  return tftSendSquare();
+}
+setInterval(() => { if (tft && channel) send(); }, 2000);
+
 // ---------- Bluetooth ----------
 
 let device = null, channel = null;
@@ -964,6 +1392,7 @@ async function send() {
   try {
     do {
       sendAgain = false;
+      if (tft) { if (await tftSend()) sendAgain = true; continue; }
       if (!rotationSent) {
         await write(Uint8Array.of(4, rotation));
         rotationSent = true;
@@ -1017,6 +1446,18 @@ async function openChannel() {
     buttons.addEventListener('characteristicvaluechanged', e => onButton(e.target.value.getUint8(0)));
     await buttons.startNotifications();
   } catch (e) { /* no buttons */ }
+  tft = false;                              // only the colour-screen firmware answers here
+  try {
+    const info = await service.getCharacteristic(INFO);
+    tft = new TextDecoder().decode(await info.readValue()).startsWith('tft240x320');
+    if (tft) {
+      info.addEventListener('characteristicvaluechanged', e => tftOnInfo(e.target.value));
+      await info.startNotifications();
+    }
+  } catch (e) { /* the OLED firmware */ }
+  tftSquares.clear();
+  tftLabel = null;
+  tftRoute = undefined;
   lastSent = '';
   rotationSent = false;
   toldDirections = null;
